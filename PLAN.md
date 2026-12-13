@@ -43,7 +43,7 @@ majority slot (`role`). It holds for keepers and players who keep their position
   the position, so labels jump between players in the tactical view and per-player stats/maps mix two people;
 - **crowded moments** (corners, scrambles, most of a team off camera): per-frame matching can trade labels briefly;
 - **substitutions**: the sub inherits the slot, its name and stats.
-Seen in practice: Brazil v Korea "left forward" heat map spans the whole top half; three "centre mid" dots overlap.
+Seen in practice: a "left forward" heat map spans the whole top half; three "centre mid" dots overlap.
 
 Two fixes, in order:
 1. **Steadier labels + substitutions (small):** label each track by its majority slot instead of per-frame matching

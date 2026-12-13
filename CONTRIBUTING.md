@@ -43,6 +43,6 @@ Pull requests without it can't be merged.
 
 See the README for running the pipeline, the fast benchmark loop (`python -m gegen.iterate`), the tests in
 `tests/`, and the web app in `web/`. Changes to detection or event rules should show their effect on both
-benchmark matches; log experiments in `reports/overnight_benchmark.md`.
+test matches (see `AGENTS.md`), judged by their worst frames.
 
 *This agreement is a plain-language draft; have it reviewed by a lawyer before relying on it commercially.*
