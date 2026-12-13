@@ -1,0 +1,11 @@
+# local data: videos, analysed runs, the match database, model weights
+.venv/
+data/
+runs*/
+models/
+*.pth
+reports/*_report.html
+# scratch work and tool caches
+.scratch/
+.oil-ui/
+__pycache__/

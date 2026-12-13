@@ -1,0 +1,147 @@
+export type TeamSummary = { side: number; name: string; color: string; goals: number }
+export type MatchSummary = { id: number; title: string; played_on: string | null; duration_min: number; to_review: number; teams: TeamSummary[] }
+export type PlayerStats = {
+  passes: number; passes_attempted: number; received: number; lost: number; pass_completion_pct: number | null
+  touches: number; shots: number; goals: number; xg: number | null; distance_km: number; top_speed_kmh: number | null
+  minutes_on_camera: number
+}
+export type Player = {
+  id: number; side: number; role: number; position: string; name: string | null; number: number | null
+  x: number; y: number; stats: PlayerStats
+}
+export type Review = 'confirmed' | 'rejected' | null
+export type Shot = {
+  id: number; t: number; side: number; role: number; outcome: string; x: number | null; y: number | null; xg: number | null
+  source: 'detector' | 'human'; review: Review; edited: boolean
+}
+export const OUTCOMES = ['goal', 'saved', 'blocked', 'off target', 'on target / unclear'] as const
+export type Team = { side: number; name: string; color: string; stats: Record<string, unknown> }
+export type Match = {
+  id: number; title: string; played_on: string | null; duration_min: number; media: string[]
+  pitch: [number, number]; teams: Team[]; players: Player[]; shots: Shot[]
+  camera: { height: number; behind: number; level: 'good' | 'limited' | 'low' } | null   // from the stitched-view pitch fit
+}
+export type PlayerDetail = Player & { match_id: number; shots: Shot[] }
+export type MatchEvent = {
+  t: number; kind: string; side: number; from_role: number; to_role: number
+  x0: number | null; y0: number | null; x1: number | null; y1: number | null
+}
+export type Heat = { nx: number; ny: number; cells: number[][] }
+export type CalibFrame = { t: number; points: [number, number, number, number][] }   // pitch x, y (m), image u, v (px)
+export type Calibration = {
+  status: 'ok' | 'poor' | 'missing' | 'running'; lost_share: number; pitch: [number, number]
+  job: { state: string; step: string; lost_share?: number } | null
+  landmarks: { pitch: string; frames: CalibFrame[] } | null; suggested: number[]; has_video: boolean
+  auto_report: { reason?: string } | null
+}
+export type PitchMap = {
+  job: { state: string; step: string } | null; ready: boolean
+  width?: number; height?: number; lines?: [number, number][][]; handles?: { name: string; label: string; u: number; v: number }[]; anchors?: { name: string; u: number; v: number }[]; tri?: [number, number, number][]
+  rows?: [number[], number[]]   // display stretch: picture y knots, shown y knots (panofit Fitter.rows)
+  pins?: { name: string; u: number; v: number }[]; pitch?: [number, number]
+  camera?: { height: number; behind_touchline: number }; player_size?: number | null
+}
+// the pitch and its dots drawn into one video frame (frame pixels): gegen/panofit.py Fitter.frame_view
+export type FrameView = { t: number; width: number; height: number; lines: [number, number][][]; handles: { name: string; label: string; x: number; y: number }[] }
+export type PitchPoints = Record<string, [number, number] | null>
+export type PitchLabel = { name: string; points: PitchPoints; shown: PitchPoints; user: string[]; bad: boolean; confirmed: boolean; source?: string; lines: [number, number][][]; err: Record<string, number> }
+export type BallItem = { key: number; match: number | string; frame: number; t: number; guess: number[] | null; label: number[] | 'none' | null; image?: string }
+export type FrameItem = { key: string; pitch: string; t: number; status: 'good' | 'skip' | null; pick?: boolean }
+export type FrameDetail = FrameItem & { H: number[][]; share: number | null; parts: Record<string, number[][]>; kp: number[][]; label: { status: string; H: number[][] | null; M?: Record<string, number[][]> | null; Mw?: Record<string, number[][]> | null } | null }
+export type JobStage = { key: string; label: string; detail: string; state: 'pending' | 'running' | 'done' | 'skipped' | 'failed'; progress: number; started?: number; finished?: number }
+export type Job = {
+  id: string; state: 'uploading' | 'queued' | 'running' | 'done' | 'failed' | 'cancelled'; created: number; started?: number; finished?: number
+  filename: string; title: string; size?: number; stages: JobStage[]; stage: string | null; progress: number; eta_s: number | null
+  message: string; error: string | null; warnings: string[]; match_id: number | null; log: string[]
+  video_info?: { width: number; height: number; fps: number; duration_s: number }
+}
+export type Tool = 'pen' | 'arrow' | 'line' | 'ellipse' | 'rect' | 'circle'   // circle: older centre-and-radius drawings
+export type Shape = { tool: Tool; color: string; pts: [number, number][] }
+export type DrawingRec = { id: number; t: number; shapes: Shape[]; visible: boolean; duration: number }
+
+async function get<T>(url: string): Promise<T> {
+  const r = await fetch(url)
+  if (!r.ok) throw new Error(`${r.status} ${url}`)
+  return r.json()
+}
+
+async function send<T>(url: string, method: string, body?: unknown): Promise<T> {
+  const r = await fetch(url, {
+    method, headers: body === undefined ? {} : { 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  if (!r.ok) throw new Error((await r.json().catch(() => null))?.detail ?? `${method} failed: ${r.status}`)
+  return r.json()
+}
+
+/** Stream a video to the server (raw body, so the browser reports upload progress). */
+export function uploadVideo(file: File, meta: { title?: string; played_on?: string }, onProgress: (f: number) => void): { done: Promise<Job>; abort: () => void } {
+  const xhr = new XMLHttpRequest()
+  const q = new URLSearchParams({ filename: file.name, ...(meta.title ? { title: meta.title } : {}), ...(meta.played_on ? { played_on: meta.played_on } : {}) })
+  const done = new Promise<Job>((ok, bad) => {
+    xhr.upload.onprogress = e => e.lengthComputable && onProgress(e.loaded / e.total)
+    xhr.onload = () => xhr.status < 300 ? ok(JSON.parse(xhr.responseText)) : bad(new Error(JSON.parse(xhr.responseText || '{}').detail ?? `upload failed: ${xhr.status}`))
+    xhr.onerror = () => bad(new Error('upload failed: the connection dropped'))
+    xhr.onabort = () => bad(new Error('upload cancelled'))
+  })
+  xhr.open('PUT', `/api/uploads?${q}`)
+  xhr.send(file)
+  return { done, abort: () => xhr.abort() }
+}
+
+export const api = {
+  jobs: () => get<Job[]>('/api/jobs'),
+  cancelJob: (id: string) => send<Job>(`/api/jobs/${id}/cancel`, 'POST'),
+  retryJob: (id: string) => send<Job>(`/api/jobs/${id}/retry`, 'POST'),
+  dismissJob: (id: string) => send<{ dismissed: string }>(`/api/jobs/${id}`, 'DELETE'),
+  matches: () => get<MatchSummary[]>('/api/matches'),
+  match: (id: number) => get<Match>(`/api/matches/${id}`),
+  player: (id: number) => get<PlayerDetail>(`/api/players/${id}`),
+  heat: (id: number, nx = 21, ny = 14) => get<Heat>(`/api/players/${id}/heat?nx=${nx}&ny=${ny}`),
+  events: (matchId: number) => get<MatchEvent[]>(`/api/matches/${matchId}/events`),
+  savePlayer: async (id: number, name: string, number: number | null) => {
+    const r = await fetch(`/api/players/${id}`, {
+      method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, number }),
+    })
+    if (!r.ok) throw new Error(`save failed: ${r.status}`)
+    return (await r.json()) as Player
+  },
+  reviewShot: (id: number, review: Review) => send<Shot>(`/api/shots/${id}`, 'PATCH', { review }),
+  editShot: (id: number, fields: { t?: number; side?: number; role?: number; outcome?: string; reset?: boolean }) =>
+    send<Shot>(`/api/shots/${id}`, 'PATCH', fields),
+  addShot: (matchId: number, shot: { t: number; side: number; role: number; outcome: string }) =>
+    send<Shot>(`/api/matches/${matchId}/shots`, 'POST', shot),
+  deleteShot: (id: number) => send<{ deleted: number }>(`/api/shots/${id}`, 'DELETE'),
+  calibration: (matchId: number) => get<Calibration>(`/api/matches/${matchId}/calibration`),
+  setCalibration: (matchId: number, body: { pitch: [number, number] | 'auto'; frames: CalibFrame[] }) =>
+    send<Calibration>(`/api/matches/${matchId}/calibration`, 'POST', body),
+  pitchmap: (matchId: number) => get<PitchMap>(`/api/matches/${matchId}/pitchmap`),
+  pitchmapImage: (matchId: number) => `/api/matches/${matchId}/pitchmap.jpg?stretch=1`,
+  buildPitchmap: (matchId: number) => send<PitchMap>(`/api/matches/${matchId}/pitchmap/build`, 'POST', {}),
+  pitchmapFrame: (matchId: number, t: number, pins: { name: string; u: number; v: number }[]) =>
+    send<FrameView>(`/api/matches/${matchId}/pitchmap/frame`, 'POST', { t, pins }),
+  pitchmapToPicture: (matchId: number, t: number, x: number, y: number) =>
+    send<{ u: number; v: number }>(`/api/matches/${matchId}/pitchmap/to-picture`, 'POST', { t, x, y }),
+  savePitchmap: (matchId: number, pins: { name: string; u: number; v: number }[]) => send<PitchMap>(`/api/matches/${matchId}/pitchmap/save`, 'POST', { pins }),
+  ballLabels: () => get<{ items: BallItem[]; done: number }>('/api/label/ball'),
+  ballImage: (i: BallItem) => i.image ? `/api/label/ball/${i.key}/image.jpg` : api.frame(i.match as number, i.t),
+  setBallLabel: (key: number, label: BallItem['label']) => send<BallItem>(`/api/label/ball/${key}`, 'PUT', { label }),
+  frameLabels: () => get<{ items: FrameItem[]; done: number }>('/api/label/frames'),
+  frameLabel: (key: string) => get<FrameDetail>(`/api/label/frames/${key}`),
+  frameLabelImage: (key: string) => `/api/label/frames/${key}/image.jpg`,
+  setFrameLabel: (key: string, status: 'good' | 'skip' | null, H?: number[][], kp?: number[][], Mw?: Record<string, number[][]>) =>
+    send<{ key: string; status: string | null }>(`/api/label/frames/${key}`, 'PUT', { status, H, kp, Mw }),
+  pitchLabels: () => get<{ items: { name: string; bad: boolean; confirmed: boolean }[]; order: string[] }>('/api/label/pitches'),
+  pitchLabel: (name: string) => get<PitchLabel>(`/api/label/pitches/${name}`),
+  setPitchLabel: (name: string, points: PitchPoints, bad: boolean, confirmed = false, moved?: string[]) => send<PitchLabel>(`/api/label/pitches/${name}`, 'PUT', { points, bad, confirmed, moved }),
+  pitchLabelImage: (name: string) => `/api/label/pitches/${name}/image.jpg`,
+  frame: (matchId: number, t: number) => `/api/matches/${matchId}/frame?t=${t.toFixed(2)}`,
+  drawings: (matchId: number) => get<DrawingRec[]>(`/api/matches/${matchId}/drawings`),
+  addDrawing: (matchId: number, d: { t: number; shapes: Shape[] }) => send<DrawingRec>(`/api/matches/${matchId}/drawings`, 'POST', d),
+  editDrawing: (id: number, d: { shapes?: Shape[]; visible?: boolean; duration?: number }) => send<DrawingRec>(`/api/drawings/${id}`, 'PATCH', d),
+  deleteDrawing: (id: number) => send<{ deleted: number }>(`/api/drawings/${id}`, 'DELETE'),
+  video: (id: number, which: string) => `/api/matches/${id}/video/${which}`,
+  map: (playerId: number, kind: 'heat' | 'passes' | 'shots') => `/api/players/${playerId}/map/${kind}.png`,
+}
+
+export const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`
