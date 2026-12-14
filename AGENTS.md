@@ -49,6 +49,9 @@ Not in the repository: videos (`data/raw/`), analysed runs (`runs/`), the databa
 
 ## Running things
 
+- Setup: `./install.sh` (Windows: `install.ps1`) installs the pinned packages (`requirements.lock`), builds the web
+  app and downloads the detector (`fattymango/gegen-detector`), PnLCalib at a pinned commit and the pitch model
+  (`fattymango/gegen-pitch`). `gegen.run` and `autocalib` pick these weights up automatically.
 - Python lives in `.venv` (`uv`); use `.venv/bin/python`. Imports need `PYTHONPATH=.` from the repo root.
 - Tests: `PYTHONPATH=. .venv/bin/python tests/test_process.py` (and the other files in `tests/`). pytest is
   not required.
@@ -87,8 +90,8 @@ Not in the repository: videos (`data/raw/`), analysed runs (`runs/`), the databa
 - Automatic processing end to end (tested on a 20-second clip on CPU).
 
 **Known gaps and what is left, roughly in priority order:**
-1. **Automatic pitch mapping isn't in automatic processing yet.** `gegen.run`'s finder needs the PnLCalib model
-   and weights plus a CUDA GPU; without them the match lands unmapped and asks for 4 pitch points. The
+1. **Automatic pitch mapping isn't fully in automatic processing yet.** `gegen.run`'s finder works after the install
+   script on a CUDA GPU; without one the match lands unmapped and asks for 4 pitch points. The
    whole-match stitched method (`autofit` → `steady` → `cam_clean` → `paint_fit`) gives the best maps but is
    run by hand. Wire it into `process.py` as the "Mapping the pitch" stage.
 2. **Identity: names swap between players.** The biggest quality problem; it also weakens the dashed

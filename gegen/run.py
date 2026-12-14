@@ -87,7 +87,7 @@ def analyse(df, cam_df, C, colors, out, light="Team B", dark="Team A", video=Non
     return stats, segs, ev, poss, shots_df, end_t, names
 
 
-DEFAULT_WEIGHTS = "models/football/gegen-detector.pth"   # see README: hf download fattymango/gegen-detector
+DEFAULT_WEIGHTS = str(Path(__file__).resolve().parent.parent / "models/football/gegen-detector.pth")  # see README: hf download fattymango/gegen-detector
 
 
 def main():
@@ -97,7 +97,7 @@ def main():
     ap.add_argument("--stride", type=int, default=2, help="analyse every Nth frame")
     ap.add_argument("--no-video", action="store_true", help="skip the annotated video")
     ap.add_argument("--no-shots", action="store_true", help="skip shot detection (needs the OWLv2 goal detector)")
-    ap.add_argument("--resolution", type=int, default=None, help="detector input size (default 576; 1120 finds smaller balls, ~4x slower)")
+    ap.add_argument("--resolution", type=int, default=None, help="detector input size (default 1344 with the football detector, 576 without)")
     ap.add_argument("--weights", default=DEFAULT_WEIGHTS if Path(DEFAULT_WEIGHTS).exists() else None,
                     help="fine-tuned detector checkpoint (default: the football detector from Hugging Face, if downloaded)")
     ap.add_argument("--dark-team", default="Team A", help="name of the team in the darker kit (for the report)")
@@ -112,6 +112,8 @@ def main():
     ap.add_argument("--landmarks", type=Path, default=None,
                     help='JSON {"t": sec, "points": [[pitch_x, pitch_y, u, v], ...]}: one calibrated frame -> pitch maps')
     a = ap.parse_args()
+    if a.weights and a.resolution is None:
+        a.resolution = 1344   # the size the test matches were run at: the ball is often only a few pixels
     a.out.mkdir(parents=True, exist_ok=True)
 
     # detection is the slow GPU step: cache it so tracking/events can be re-run in seconds

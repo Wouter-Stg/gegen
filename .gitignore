@@ -9,3 +9,4 @@ reports/*_report.html
 .scratch/
 .oil-ui/
 __pycache__/
+PnLCalib/

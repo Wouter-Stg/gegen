@@ -19,6 +19,7 @@ import numpy as np
 from . import pitch as P
 
 PNL_DIR = Path(os.environ.get("PNL_DIR", Path(__file__).resolve().parent.parent / "PnLCalib"))
+AMATEUR_KP = Path(__file__).resolve().parent.parent / "models/pitch/gegen-pitch.pth"   # hf download fattymango/gegen-pitch
 STEP_S = 10.0
 GOOD_COST = 6.0          # refined line-fit cost at or below this = a clean fit (broadcast ~4.3-4.9, wrong fits 7+)
 MIN_GOOD_SHARE = 0.5     # at least this share of sampled frames must fit cleanly...
@@ -43,7 +44,7 @@ def _models(device):
     from utils.utils_calib import FramebyFrameCalib
     I.device, I.transform2 = device, T.Resize((540, 960))
     m = get_cls_net(yaml.safe_load(open(PNL_DIR / "config/hrnetv2_w48.yaml")))
-    kp_w = os.environ.get("GEGEN_KP_WEIGHTS") or (PNL_DIR / "SV_kp")   # fine-tuned amateur model when set
+    kp_w = os.environ.get("GEGEN_KP_WEIGHTS") or (AMATEUR_KP if AMATEUR_KP.exists() else PNL_DIR / "SV_kp")
     m.load_state_dict(torch.load(kp_w, map_location=device)); m.to(device).eval()
     ml = get_cls_net_l(yaml.safe_load(open(PNL_DIR / "config/hrnetv2_w48_l.yaml")))
     ml.load_state_dict(torch.load(PNL_DIR / "SV_lines", map_location=device)); ml.to(device).eval()

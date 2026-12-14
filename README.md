@@ -24,19 +24,21 @@ the rest: who was where, who had the ball, every shot, and how each player playe
 
 ## Quick start
 
-You need Python 3.12, Node 20+ and ffmpeg. An NVIDIA GPU is strongly recommended: on a CPU a full match takes
-hours.
+You need git, Python 3.12 (or [uv](https://docs.astral.sh/uv/)), Node 20+ and ffmpeg. An NVIDIA GPU is strongly
+recommended: on a CPU a full match takes hours, and automatic pitch mapping needs one.
 
 ```bash
 git clone https://github.com/fattymango/gegen && cd gegen
-python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
-(cd web && npm install && npm run build)
-.venv/bin/hf download fattymango/gegen-detector gegen-detector.pth --local-dir models/football
+./install.sh
 .venv/bin/python -m gegen.api
 ```
 
-The [football detector](https://huggingface.co/fattymango/gegen-detector) finds the ball much better than the
-general one Gegen falls back to without it.
+On Windows, run `powershell -ExecutionPolicy Bypass -File install.ps1`, then `.venv\Scripts\python -m gegen.api`.
+
+The install script sets everything up the way our test matches were run: the exact package versions
+(`requirements.lock`), the [football detector](https://huggingface.co/fattymango/gegen-detector), and the
+pitch mapper ([PnLCalib](https://github.com/mguti97/PnLCalib) with our
+[amateur pitch model](https://huggingface.co/fattymango/gegen-pitch)). That's about 1 GB of downloads.
 
 Open http://127.0.0.1:8000 and drop a match video on the **Matches** page. Gegen processes it in the background
 and shows each step with a progress bar; the match appears in your list when it's done.
