@@ -24,7 +24,7 @@ the rest: who was where, who had the ball, every shot, and how each player playe
 
 ## Quick start
 
-You need git, Python 3.12 (or [uv](https://docs.astral.sh/uv/)), Node 20+ and ffmpeg. An NVIDIA GPU is strongly
+You need git, Python 3.12 (or [uv](https://docs.astral.sh/uv/)), and Node 20+. An NVIDIA GPU is strongly
 recommended: on a CPU a full match takes hours, and automatic pitch mapping needs one.
 
 ```bash

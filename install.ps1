@@ -18,7 +18,6 @@ function Run { & $args[0] $args[1..($args.Count - 1)]; if ($LASTEXITCODE) { Die 
 Say "Checking tools"
 if (-not (Have git)) { Die "git is missing (https://git-scm.com)" }
 if (-not (Have npm)) { Die "Node.js 20+ is missing (https://nodejs.org)" }
-if (-not (Have ffprobe)) { Die "ffmpeg is missing (winget install Gyan.FFmpeg, then open a new terminal)" }
 $Py = ".venv\Scripts\python.exe"
 if (Have uv) { $MakeVenv = { Run uv venv --python 3.12 .venv }; $Pip = { Run uv pip install --python $Py @args } }
 elseif (Have py) { $MakeVenv = { Run py -3.12 -m venv .venv }; $Pip = { Run $Py -m pip install @args } }

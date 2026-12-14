@@ -215,16 +215,15 @@ class Runner:
     # stages
     def check(self):
         self.stage("check", "running")
-        r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                            "stream=width,height,avg_frame_rate:format=duration", "-of", "json", str(self.video)],
-                           capture_output=True, text=True)
-        try:
-            info = json.loads(r.stdout)
-            st, self.duration = info["streams"][0], float(info["format"]["duration"])
-        except (ValueError, KeyError, IndexError):
+        import cv2   # bundled with the Python packages, so users don't need a system ffmpeg
+        cap = cv2.VideoCapture(str(self.video))
+        w_, h_, fps, n = (cap.get(k) for k in (cv2.CAP_PROP_FRAME_WIDTH, cv2.CAP_PROP_FRAME_HEIGHT, cv2.CAP_PROP_FPS,
+                                                cv2.CAP_PROP_FRAME_COUNT))
+        ok = cap.isOpened() and cap.read()[0]
+        cap.release()
+        if not ok or not fps or n <= 0:
             raise RuntimeError("This file has no readable video. Is it an MP4 or MOV from your camera?")
-        num, den = (int(x) for x in st["avg_frame_rate"].split("/"))
-        fps = num / den if den else 0
+        st, self.duration = dict(width=int(w_), height=int(h_)), n / fps
         self.job["video_info"] = dict(width=st["width"], height=st["height"], fps=round(fps, 2), duration_s=round(self.duration, 1))
         w = self.job["warnings"]
         if self.duration < 60:

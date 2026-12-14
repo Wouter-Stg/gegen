@@ -19,7 +19,6 @@ sha_ok() { [ -f "$1" ] && [ "$( (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1
 say "Checking tools"
 have git || die "git is missing"
 have npm || die "Node.js 20+ is missing (https://nodejs.org)"
-have ffprobe || die "ffmpeg is missing (Ubuntu: sudo apt install ffmpeg, macOS: brew install ffmpeg)"
 have curl || die "curl is missing"
 if have uv; then PY=(uv venv --python 3.12 .venv); PIP=(uv pip install --python .venv/bin/python)
 elif have python3.12; then PY=(python3.12 -m venv .venv); PIP=(.venv/bin/python -m pip install)
