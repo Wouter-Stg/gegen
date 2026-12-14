@@ -97,6 +97,23 @@ def match(match_id: int):
                     shots=[_shot(x) for x in sorted(m.shots, key=lambda x: x.t)])
 
 
+@app.get("/api/matches/{match_id}/report.{kind}")
+def report(match_id: int, kind: Literal["pdf", "xlsx"]):
+    """The match stats as a PDF report or an Excel workbook."""
+    from . import export
+    m = match(match_id)
+    if kind == "pdf":
+        evs = [e for e in events(match_id) if e["kind"] in ("pass", "turnover") and e["x0"] is not None and e["x1"] is not None]
+        maps = {p["id"]: dict(heat=player_heat(p["id"], 42, 28)["cells"],   # the dashboard's 2.5 m zones
+                              passes=[e for e in evs if e["side"] == p["side"] and e["from_role"] == p["role"]])
+                for p in m["players"]} if "tactical" in m["media"] else {}
+        body = export.pdf(m, maps)
+    else:
+        body = export.xlsx(m)
+    mime = "application/pdf" if kind == "pdf" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    return Response(body, media_type=mime, headers={"Content-Disposition": f'attachment; filename="gegen-match-{match_id}.{kind}"'})
+
+
 def _shot(x):
     return dict(id=x.id, t=x.t, side=x.side, role=x.role, outcome=x.outcome, x=x.x, y=x.y, xg=x.xg, source=x.source, review=x.review,
                 edited=bool(x.original))
@@ -171,11 +188,44 @@ def add_shot(match_id: int, body: NewShot):
         if body.t > m.duration_min * 60 + 60:
             raise HTTPException(422, "time is past the end of the video")
         x = Shot(match_id=m.id, t=body.t, side=body.side, role=body.role, outcome=body.outcome, source="human", review="confirmed")
+        spot = _shot_spot(m.id, body.t, body.side)
+        if spot:   # where the ball was, so the shot lands on the maps; shooter = nearest team-mate unless the person chose one
+            x.x, x.y, x.xg = spot["x"], spot["y"], spot["xg"]
+            if x.role < 0:
+                x.role = spot["role"]
         s.add(x)
         s.flush()
         _forget_shot_map(s, x)
         s.commit()
         return _shot(x)
+
+
+SPOT_BEFORE_S, SPOT_AFTER_S = 1.5, 0.5   # ball sighting accepted this long around the time a person gave
+SHOOTER_MAX_M = 5.0   # nearest team-mate counts as the shooter only within this distance of the ball
+
+
+def _shot_spot(match_id, t, side):
+    """Ball position, likely shooter and xG at video time t, from the tracking; None when the ball wasn't seen."""
+    from . import goals as G, pitch as P
+    try:
+        frames = tracking(match_id, max(0.0, t - 60), t + 60)["frames"]
+    except (FileNotFoundError, HTTPException):
+        return None
+    near = [f for f in frames if t - SPOT_BEFORE_S <= f[0] <= t + SPOT_AFTER_S and f[2]]
+    if not near:
+        return None
+    ft, rows, (bx, by) = min(near, key=lambda f: abs(f[0] - t))
+    mates = [r for r in rows if r[1] == side and r[2] >= 0 and not r[5]]
+    d, role = min(((np.hypot(r[3] - bx, r[4] - by), r[2]) for r in mates), default=(np.inf, -1))
+    xs = [[r[3] for f in frames for r in f[1] if r[1] == k and not r[5]] for k in (0, 1)]
+    with Session(engine) as s:
+        m = s.get(Match, match_id)
+        pl, pw = m.pitch_l, m.pitch_w
+    if not all(xs):
+        return dict(x=bx, y=by, xg=None, role=role if d <= SHOOTER_MAX_M else -1)
+    goal_x = pl if np.median(xs[side]) < np.median(xs[1 - side]) else 0.0   # a team attacks away from where its shape sits
+    xg = float(G.xg(bx, by - pw / 2 + P.W / 2, goal_x))   # xg() measures y from the default pitch's middle
+    return dict(x=bx, y=by, xg=round(xg, 3), role=role if d <= SHOOTER_MAX_M else -1)
 
 
 @app.delete("/api/shots/{shot_id}")

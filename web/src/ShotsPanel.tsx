@@ -35,7 +35,7 @@ function ShotForm({ m, draft, setDraft, videoTime, busy, label, onSave, onCancel
       </label>
       <button className="primary" disabled={busy}>{label}</button>
       <button type="button" className="ghost" onClick={onCancel}>Cancel</button>
-      <span id="time-help" className="muted small" style={{ flexBasis: '100%' }}>Pause the video on the kick, then “Use video time”.</span>
+      <span id="time-help" className="muted small" style={{ flexBasis: '100%' }}>Pause the video on the kick, then “Use video time”. Gegen finds where it was taken from, and the shooter if you leave it unknown.</span>
     </form>
   )
 }

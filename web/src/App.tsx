@@ -240,6 +240,7 @@ function MatchPage({ id, onTitle }: { id: number; onTitle: (t: string) => void }
             {Math.round(m.pitch?.[0] ?? 105)} × {Math.round(m.pitch?.[1] ?? 68)} m pitch ·{' '}
             <button className="linkish" onClick={() => calib?.status === 'missing' ? setCalibOpen(true) : setCheckOpen(true)}>Pitch map</button></span>
           {m.camera && <span><svg className="i" viewBox="0 0 16 16" aria-hidden><rect x="1.5" y="4" width="9" height="8" rx="1.5" /><path d="M10.5 7l4-2v6l-4-2" /></svg>Camera about {m.camera.height} m high</span>}
+          <span>Download <a href={`/api/matches/${m.id}/report.pdf`} download>PDF</a> · <a href={`/api/matches/${m.id}/report.xlsx`} download>Excel</a></span>
         </div>
         <nav className="pagetabs" role="tablist" aria-label="Match sections">
           {TABS.map(([k, label, n]) => (
