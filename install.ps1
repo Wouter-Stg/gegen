@@ -34,7 +34,7 @@ if ((Have nvidia-smi) -and (& { nvidia-smi *> $null; $LASTEXITCODE -eq 0 })) {
 & $Pip -r requirements.lock
 
 Say "Web app"
-Push-Location web; Run npm ci; Run npm run build; Pop-Location
+Push-Location web; Run npm.cmd ci; Run npm.cmd run build; Pop-Location   # npm.ps1 breaks on passed-through args
 
 Say "Football detector (137 MB)"
 if (-not (Test-Path models\football\gegen-detector.pth)) {
