@@ -87,6 +87,9 @@ def analyse(df, cam_df, C, colors, out, light="Team B", dark="Team A", video=Non
     return stats, segs, ev, poss, shots_df, end_t, names
 
 
+DEFAULT_WEIGHTS = "models/football/gegen-detector.pth"   # see README: hf download fattymango/gegen-detector
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("video", type=Path)
@@ -95,7 +98,8 @@ def main():
     ap.add_argument("--no-video", action="store_true", help="skip the annotated video")
     ap.add_argument("--no-shots", action="store_true", help="skip shot detection (needs the OWLv2 goal detector)")
     ap.add_argument("--resolution", type=int, default=None, help="detector input size (default 576; 1120 finds smaller balls, ~4x slower)")
-    ap.add_argument("--weights", default=None, help="fine-tuned detector checkpoint (see gegen.train_ball)")
+    ap.add_argument("--weights", default=DEFAULT_WEIGHTS if Path(DEFAULT_WEIGHTS).exists() else None,
+                    help="fine-tuned detector checkpoint (default: the football detector from Hugging Face, if downloaded)")
     ap.add_argument("--dark-team", default="Team A", help="name of the team in the darker kit (for the report)")
     ap.add_argument("--light-team", default="Team B", help="name of the team in the lighter kit")
     ap.add_argument("--fast", action="store_true", help="half-precision compiled detector (~3.7x faster on GPU)")

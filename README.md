@@ -31,8 +31,12 @@ hours.
 git clone https://github.com/fattymango/gegen && cd gegen
 python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
 (cd web && npm install && npm run build)
+.venv/bin/hf download fattymango/gegen-detector gegen-detector.pth --local-dir models/football
 .venv/bin/python -m gegen.api
 ```
+
+The [football detector](https://huggingface.co/fattymango/gegen-detector) finds the ball much better than the
+general one Gegen falls back to without it.
 
 Open http://127.0.0.1:8000 and drop a match video on the **Matches** page. Gegen processes it in the background
 and shows each step with a progress bar; the match appears in your list when it's done.
@@ -53,7 +57,6 @@ Early, and built for amateur footage. It works end to end on Sunday-league match
 - Finding the pitch isn't automatic on every setup yet. When it isn't, the app asks you to match 4 spots on one
   frame (about 2 minutes).
 - Player identities can swap over a long match.
-- Out of the box it uses a general object detector; a football fine-tune finds the ball much better.
 
 The full state and roadmap are in [AGENTS.md](AGENTS.md).
 
