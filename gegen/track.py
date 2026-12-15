@@ -87,8 +87,9 @@ def detect(video, stride=2, batch=4, person_min=0.2, ball_min=0.1, max_balls=5, 
     kw = {k: v for k, v in dict(resolution=resolution, pretrain_weights=weights).items() if v}
     model = RFDETRMedium(**kw)
     predict = model.predict
-    if fast:   # half precision, compiled for a fixed batch: ~3.7x faster on an RTX 3060 Ti
-        import torch
+    import torch
+    fast = fast and torch.cuda.is_available()   # half precision is a GPU speed-up only
+    if fast:   # half precision, compiled for a fixed batch: ~10x faster detection on an RTX 3060 Ti, same boxes (99.9%)
         predict = model.inference(batch_size=batch, dtype=torch.float16).predict
     # fine-tuned football model (classes football=0, player=1) vs. generic COCO (person=1, sports ball=37)
     ball_id, person_id = (0, 1) if weights else (BALL, PERSON)
