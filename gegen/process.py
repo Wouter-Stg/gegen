@@ -286,7 +286,7 @@ class Runner:
             else:
                 self.stage(key, "running", estimate(time.time() - state["since"], EST_PER_VIDEO_S[key] * max(self.duration, 60)))
 
-        self.sub(["-m", "gegen.run", self.job["video"], "--out", self.job["run"], "--no-video"], tick)
+        self.sub(["-m", "gegen.run", self.job["video"], "--out", self.job["run"], "--no-video", "--fast"], tick)
         for k in ("detect", "track", "pitch", "stats"):
             self.stage(k, "skipped" if k == "pitch" and not (self.run_dir / "camera.parquet").exists() else "done")
         if not (self.run_dir / "stats.json").exists():
