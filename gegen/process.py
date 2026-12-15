@@ -57,7 +57,14 @@ def save(job):
     p = _path(job["id"])
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps(job))
-    tmp.replace(p)   # readers never see half a file
+    for wait in (0.05, 0.1, 0.2, 0.5, 1, 2, 0):
+        try:
+            tmp.replace(p)   # readers never see half a file
+            return
+        except PermissionError:   # Windows: the API is reading the file right now
+            if not wait:
+                raise
+            time.sleep(wait)
 
 
 def cancel_flag(job_id):
@@ -347,8 +354,9 @@ def ensure_worker():
     """Start the background worker unless one is already running."""
     if WORKER_PID.exists() and alive(WORKER_PID.read_text().strip()):
         return
+    log = open(JOBS / "worker.log", "a")   # a worker crash leaves its traceback here
     subprocess.Popen([sys.executable, "-m", "gegen.process", "work"], cwd=db.ROOT, start_new_session=True,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                     stdout=log, stderr=log)
 
 
 if __name__ == "__main__":
