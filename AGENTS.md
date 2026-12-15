@@ -42,6 +42,7 @@ and a moving tactical board. Everything runs on the user's own computer; footage
 | `gegen/kp_*.py`, `train_ball.py` | Training and evaluating the pitch-keypoint and ball models |
 | `gegen/iterate.py`, `sweep.py`, `benchmark.py` | Fast re-scoring and parameter sweeps from cached tracks |
 | `web/` | React + Vite + TypeScript app |
+| `launcher/` | Rust installer, updater and launcher (`gegen-setup.exe`), built by `.github/workflows/release.yml` |
 | `tests/` | Assert-based self-checks; each prints `ok` |
 
 Not in the repository: videos (`data/raw/`), analysed runs (`runs/`), the database, and model weights
@@ -52,6 +53,10 @@ Not in the repository: videos (`data/raw/`), analysed runs (`runs/`), the databa
 - Setup: `./install.sh` (Windows: `install.ps1`) installs the pinned packages (`requirements.lock`), builds the web
   app and downloads the detector (`fattymango/gegen-detector`), PnLCalib at a pinned commit and the pitch model
   (`fattymango/gegen-pitch`). `gegen.run` and `autocalib` pick these weights up automatically.
+- Releases: bump `launcher/Cargo.toml`'s version, then push the matching tag (`v0.2.0`). The workflow builds the
+  web app into `gegen-app.zip` and the launcher into `gegen-setup.exe` and attaches both to the release. Installed
+  launchers update themselves and the app from the latest release on start; updates never touch `data/`, `runs/`,
+  `models/` or `.venv`. Test a build without releasing: `GEGEN_HOME=dir GEGEN_APP_ZIP=gegen-app.zip gegen.exe`.
 - Python lives in `.venv` (`uv`); use `.venv/bin/python`. Imports need `PYTHONPATH=.` from the repo root.
 - Tests: `PYTHONPATH=. .venv/bin/python tests/test_process.py` (and the other files in `tests/`). pytest is
   not required.

@@ -1,0 +1,45 @@
+# On a version tag (v1.2.3): build the web app and the Windows launcher, and attach both to the GitHub release.
+# The launcher (gegen-setup.exe) installs and updates itself and the app from these assets.
+name: release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:   # a test build: artifacts only, no release
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag matches the launcher version
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          v=$(grep -m1 '^version' launcher/Cargo.toml | cut -d'"' -f2)
+          [ "v$v" = "${GITHUB_REF_NAME}" ] || { echo "launcher/Cargo.toml says $v, tag is ${GITHUB_REF_NAME}"; exit 1; }
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - name: Web app
+        working-directory: web
+        run: npm ci && npm run build
+      - name: App zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory app/web | Out-Null
+          Copy-Item -Recurse gegen app/gegen; Copy-Item -Recurse web/dist app/web/dist
+          Copy-Item requirements.lock, README.md, LICENSE app/
+          Get-ChildItem app -Recurse -Directory -Filter __pycache__ | Remove-Item -Recurse -Force
+          Push-Location app; 7z a -tzip ../gegen-app.zip * | Out-Null; Pop-Location   # forward slashes in names, unlike Compress-Archive on old PowerShell
+      - name: Launcher
+        working-directory: launcher
+        run: cargo test && cargo build --release && copy target\release\gegen.exe ..\gegen-setup.exe
+      - uses: actions/upload-artifact@v4
+        with: { name: gegen-windows, path: "gegen-setup.exe\ngegen-app.zip" }
+      - name: Attach to the release
+        if: github.ref_type == 'tag'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        shell: bash
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" gegen-setup.exe gegen-app.zip --clobber

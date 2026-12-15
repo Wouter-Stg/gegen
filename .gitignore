@@ -10,3 +10,6 @@ reports/*_report.html
 .oil-ui/
 __pycache__/
 PnLCalib/
+
+# launcher build output
+launcher/target/

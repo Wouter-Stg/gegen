@@ -24,7 +24,13 @@ the rest: who was where, who had the ball, every shot, and how each player playe
 
 ## Quick start
 
-You need git, Python 3.12 (or [uv](https://docs.astral.sh/uv/)), and Node 20+. An NVIDIA GPU is strongly
+**Windows:** download `gegen-setup.exe` from the [latest release](https://github.com/fattymango/gegen/releases/latest)
+and run it. It installs everything Gegen needs (about 4 GB of downloads the first time), adds a Gegen shortcut to
+your desktop and opens Gegen in your browser. It keeps itself up to date: each start checks for a new release.
+Windows may warn that the app is unrecognised; click **More info**, then **Run anyway**. Uninstall it from
+**Settings > Apps** (your analysed matches are kept unless you choose to delete them).
+
+**From source** (Linux, Mac, or Windows for development): you need git, Python 3.12 (or [uv](https://docs.astral.sh/uv/)), and Node 20+. An NVIDIA GPU is strongly
 recommended: on a CPU a full match takes hours, and automatic pitch mapping needs one.
 
 ```bash
@@ -33,7 +39,7 @@ git clone https://github.com/fattymango/gegen && cd gegen
 .venv/bin/python -m gegen.api
 ```
 
-On Windows, run `powershell -ExecutionPolicy Bypass -File install.ps1`, then `.venv\Scripts\python -m gegen.api`.
+On Windows from source, run `powershell -ExecutionPolicy Bypass -File install.ps1`, then `.venv\Scripts\python -m gegen.api`.
 
 The install script sets everything up the way our test matches were run: the exact package versions
 (`requirements.lock`), the [football detector](https://huggingface.co/fattymango/gegen-detector), and the
