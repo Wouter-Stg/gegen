@@ -11,7 +11,7 @@ import Compare from './Compare'
 import BallLabel from './BallLabel'
 import PitchLabel from './PitchLabel'
 import FrameLabel from './FrameLabel'
-import Uploads from './Uploads'
+import Uploads, { ProcessingBadge } from './Uploads'
 
 const route = () => Number(location.hash.match(/^#\/match\/(\d+)/)?.[1]) || null
 export default function App() {
@@ -34,6 +34,7 @@ export default function App() {
           <a href="#/" aria-current={!labelling && !pitches && !frames ? 'page' : undefined}>Matches</a>
         </nav>
         <span className="spacer" />
+        <ProcessingBadge />
         <details className="menu">
           <summary aria-current={labelling || pitches || frames ? 'page' : undefined}>Labelling tools</summary>
           <div onClick={e => ((e.currentTarget.parentElement as HTMLDetailsElement).open = false)}>

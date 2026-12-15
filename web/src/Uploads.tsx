@@ -46,7 +46,8 @@ export default function Uploads({ onReady }: { onReady: () => void }) {
     try { await up.done; await refresh() } catch (e) { setError(String((e as Error).message ?? e)) } finally { setSending(null) }
   }
   const act = (p: Promise<unknown>) => p.then(refresh).catch(e => setError(String(e.message ?? e)))
-  const shown = jobs.filter(j => j.state !== 'uploading')
+  const shown = queueOrder(jobs.filter(j => j.state !== 'uploading'))
+  const waiting = shown.filter(j => j.state === 'queued')
 
   return (
     <div className="uploads">
@@ -85,9 +86,61 @@ export default function Uploads({ onReady }: { onReady: () => void }) {
         {error && <p className="error small" role="alert">{error}</p>}
       </section>
 
-      {shown.map(j => <JobCard key={j.id} job={j} onCancel={() => act(api.cancelJob(j.id))} onRetry={() => act(api.retryJob(j.id))}
-                               onDismiss={() => act(api.dismissJob(j.id))} />)}
+      {shown.map(j => j.state === 'queued'
+        ? <QueuedCard key={j.id} job={j} place={waiting.indexOf(j)} running={shown.some(x => x.state === 'running')} onCancel={() => act(api.cancelJob(j.id))} />
+        : <JobCard key={j.id} job={j} onCancel={() => act(api.cancelJob(j.id))} onRetry={() => act(api.retryJob(j.id))}
+                   onDismiss={() => act(api.dismissJob(j.id))} />)}
     </div>
+  )
+}
+
+/** The match being processed first, then the queue in the order it will run (oldest first), then finished ones, newest first. */
+export function queueOrder(jobs: Job[]): Job[] {
+  const rank = (j: Job) => j.state === 'running' ? 0 : j.state === 'queued' ? 1 : 2
+  return [...jobs].sort((a, b) => rank(a) - rank(b) || (rank(a) === 1 ? a.created - b.created : b.created - a.created))
+}
+
+const ordinal = (n: number) => `${n}${n % 10 === 1 && n % 100 !== 11 ? 'st' : n % 10 === 2 && n % 100 !== 12 ? 'nd' : n % 10 === 3 && n % 100 !== 13 ? 'rd' : 'th'}`
+
+/** A match waiting its turn: one line with its place in the queue. */
+function QueuedCard({ job: j, place, running, onCancel }: { job: Job; place: number; running: boolean; onCancel: () => void }) {
+  const info = j.video_info
+  const when = place === 0 ? (running ? 'Next up' : 'Starting…') : `${ordinal(place + 1)} in line`
+  return (
+    <section className="card job queued compact" aria-label={`${j.title}: ${when}`}>
+      <div className="job-top">
+        <span className="qpos num" aria-hidden>{place + 1}</span>
+        <div className="job-title">
+          <b>{j.title}</b>
+          <span className="muted small">{j.filename}{j.size ? ` · ${mb(j.size)}` : ''}{info ? ` · ${clockLen(info.duration_s)}` : ''}</span>
+        </div>
+        <span className="pill queued">{when}</span>
+        <button className="ghost" onClick={onCancel}>Cancel</button>
+      </div>
+    </section>
+  )
+}
+
+/** For the top bar on every page: the match being processed and how many wait after it; links to the Matches page. */
+export function ProcessingBadge() {
+  const [jobs, setJobs] = useState<Job[]>([])
+  const active = jobs.filter(j => j.state === 'running' || j.state === 'queued')
+  useEffect(() => {
+    const load = () => api.jobs().then(setJobs).catch(() => {})
+    load()
+    const t = window.setInterval(load, active.length ? 2000 : 15000)
+    return () => window.clearInterval(t)
+  }, [active.length])
+  if (!active.length) return null
+  const run = jobs.find(j => j.state === 'running'), waiting = active.length - (run ? 1 : 0)
+  const pct = run ? Math.round(run.progress * 100) : 0
+  return (
+    <a className="procbadge" href="#/" title={run ? `Processing ${run.title}` : 'Matches waiting to be processed'}>
+      <i className="spin" aria-hidden />
+      {run ? <>Processing <b className="num">{pct}%</b></> : 'Starting…'}
+      {waiting > 0 && <span className="muted">· {waiting} waiting</span>}
+      {run && <span className="mini" aria-hidden><i style={{ width: `${pct}%` }} /></span>}
+    </a>
   )
 }
 
