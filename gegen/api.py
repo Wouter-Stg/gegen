@@ -524,14 +524,12 @@ CALIB_SUGGEST = (0.1, 0.35, 0.65, 0.9)   # suggested frames, as shares of the vi
 
 def _calib_status(m):
     """Is this match's pitch mapped, and how well? Plus any background re-calibration job."""
-    import os
     from .pitch import RELOC_COST
     run = Path(m.run_dir)
     job = json.loads((run / "calib_job.json").read_text()) if (run / "calib_job.json").exists() else None
     if job and job.get("state") == "running":
-        try:
-            os.kill(int(job.get("pid", 0)), 0)
-        except (OSError, ValueError):
+        from .process import alive
+        if not alive(job.get("pid", 0)):
             job = dict(job, state="failed", step="the calibration process stopped unexpectedly")
     cam = run / "camera.parquet"
     lost = float((pd.read_parquet(cam, columns=["cost"]).cost > RELOC_COST).mean()) if cam.exists() else 1.0
@@ -617,13 +615,11 @@ def set_calibration(match_id: int, body: CalibIn):
 
 def _pitchmap_status(run):
     """Stitched-view pitch check: job state + the current fit drawn in picture pixels."""
-    import os
     from . import panofit as PF
     job = json.loads((run / "pitchmap_job.json").read_text()) if (run / "pitchmap_job.json").exists() else None
     if job and job.get("state") == "running":
-        try:
-            os.kill(int(job.get("pid", 0)), 0)
-        except (OSError, ValueError):
+        from .process import alive
+        if not alive(job.get("pid", 0)):
             job = dict(job, state="failed", step="the process stopped unexpectedly")
     cur = PF.current(run) if (run / "pitchmap.npz").exists() else None
     out = dict(job=job, ready=cur is not None)

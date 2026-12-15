@@ -66,9 +66,23 @@ def cancel_flag(job_id):
 
 def alive(pid):
     try:
-        os.kill(int(pid), 0)
+        pid = int(pid)
+    except (ValueError, TypeError):
+        return False
+    if os.name == "nt":   # on Windows os.kill(pid, 0) sends Ctrl+C (which stopped the whole app), it tests nothing
+        import ctypes
+        k = ctypes.windll.kernel32
+        h = k.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        code = ctypes.c_ulong()
+        ok = k.GetExitCodeProcess(h, ctypes.byref(code))
+        k.CloseHandle(h)
+        return bool(ok) and code.value == 259   # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
         return True
-    except (OSError, ValueError, TypeError):
+    except OSError:
         return False
 
 
@@ -180,7 +194,10 @@ class Runner:
     def check_cancel(self):
         if cancel_flag(self.job["id"]).exists():   # a separate file: the API never writes the job file while it runs
             if self.proc and self.proc.poll() is None:
-                os.killpg(self.proc.pid, signal.SIGTERM)
+                if os.name == "nt":
+                    self.proc.kill()   # no process groups on Windows
+                else:
+                    os.killpg(self.proc.pid, signal.SIGTERM)
             raise Cancelled()
 
     def sub(self, args, on_tick, env=None):
