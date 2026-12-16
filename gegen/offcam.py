@@ -507,7 +507,10 @@ DASH_BODY_M = 1.0      # ...nor this high above his feet (waist): a body in the 
 DASH_SLACK_M = 0.5     # ...a step further than this + EST_MAX_MS * dt ends the spell: a new dot starts, none slides
 
 
-def dashed(tl, cam_df, C, edge=0.0, vmax=EST_MAX_MS):
+DASH_VIEW_M = np.inf    # a guess inside the picture is drawn too when no dot of his team is within this (missed by the detector)
+
+
+def dashed(tl, cam_df, C, edge=0.0, vmax=EST_MAX_MS, near_s=DASH_NEAR_S, view_m=DASH_VIEW_M):
     """Off-camera guesses the tactical view may draw dashed, appended as drawn rows (seen=False). Strict: a guess is
     drawn only within DASH_NEAR_S of his last or next solid dot, and while (1) no solid dot carries that person or sits within DASH_NEAR_M of the guess, and the team stays within its number of people, (2) the camera at that moment shows neither his feet nor his waist there (outside
     the picture or in its outer VIEW_EDGE, where a player may be cut off), (3) it moves at walking-to-running pace without gaps; each unbroken spell of at
@@ -517,14 +520,14 @@ def dashed(tl, cam_df, C, edge=0.0, vmax=EST_MAX_MS):
     solid = tl[tl.drawn & (tl.person >= 0)]
     g = g[~pd.MultiIndex.from_frame(g[["t", "person"]]).isin(pd.MultiIndex.from_frame(solid[["t", "person"]]))]
     # only near a sighting: his last or next solid dot at most DASH_NEAR_S away (further, the guess is made up)
-    near_s = np.full(len(g), np.inf)
+    near_s_max, near_s = near_s, np.full(len(g), np.inf)
     for k, idx in g.groupby("person").indices.items():
         st = np.sort(solid.t.values[solid.person.values == k])
         if len(st):
             ts = g.t.values[idx]
             i = np.searchsorted(st, ts)
             near_s[idx] = np.minimum(np.abs(ts - st[np.clip(i - 1, 0, None)]), np.abs(st[np.clip(i, None, len(st) - 1)] - ts))
-    g = g[near_s <= DASH_NEAR_S]
+    g = g[near_s <= near_s_max]
     times = np.sort(tl.t.unique())
     ti = np.searchsorted(times, g.t.values)
     cam, prm, bad = P.cam_at(times, cam_df, C)
@@ -538,10 +541,11 @@ def dashed(tl, cam_df, C, edge=0.0, vmax=EST_MAX_MS):
             import cv2
             up = cam.K(prm[k][3], prm[k][4] if len(prm[k]) > 4 else 0.0) @ cv2.Rodrigues(np.asarray(prm[k][:3], float))[0][:, 2] * np.sign(cam.C[2])   # up = towards the camera
             hidden[m] &= ~_inside(Hm + np.c_[np.zeros((3, 2)), DASH_BODY_M * up], xy[m], cam.w, cam.h, edge)
-    g = g.assign(k=ti)[hidden]
+    g = g.assign(k=ti)
     near = g.reset_index().merge(tl[tl.drawn][["t", "team", "px", "py"]], on=["t", "team"], suffixes=("", "_s"))
-    near = near[np.hypot(near.px - near.px_s, near.py - near.py_s) < DASH_NEAR_M]["index"]
-    g = g.drop(near.unique()).sort_values(["t", "person"])
+    d = pd.Series(np.hypot(near.px - near.px_s, near.py - near.py_s).values, index=near["index"]).groupby(level=0).min()
+    d = d.reindex(g.index).fillna(np.inf).values
+    g = g[(hidden | (d > view_m)) & (d >= DASH_NEAR_M)].sort_values(["t", "person"])
     # never more dots than the team has people: a guess beyond that is someone on camera under another (or no) name
     size = tl[tl.person >= 0].groupby("team").person.nunique()
     n_solid = tl[tl.drawn].groupby(["t", "team"]).size()

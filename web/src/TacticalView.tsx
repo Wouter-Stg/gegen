@@ -34,6 +34,33 @@ function hull(pts: [number, number][]) {
   return [...lower.slice(0, -1), ...upper.slice(0, -1)]
 }
 
+const LINK_S = 0.6, LINK_M = 3, LINK_MS = 8   // a dot that ends + a new dot of its team starting this soon and close by...
+
+/** ...are one player the tracker split into pieces: give them one id and fill the gap on the line between, so the dot
+ * glides on instead of blinking out and popping back (Lisburn: 40% of dots end this way, a median dot lives 1.5 s). */
+export function link(frames: Frame[]): Frame[] {
+  type Dot = Frame[1][number]
+  const first = new Map<number, number>(), last = new Map<number, number>()   // dot id -> frame index
+  frames.forEach((fr, k) => fr[1].forEach(p => { if (!first.has(p[0])) first.set(p[0], k); last.set(p[0], k) }))
+  const as = new Map<number, number>(), taken = new Set<number>(), fill = new Map<number, Dot[]>()
+  for (const [id, ke] of [...last].sort((a, b) => a[1] - b[1])) {
+    const pe = frames[ke][1].find(p => p[0] === id)!, te = frames[ke][0]
+    let best: Dot | undefined, kb = 0, bd = Infinity
+    for (let k = ke + 1; k < frames.length && frames[k][0] - te <= LINK_S; k++) for (const p of frames[k][1]) {
+      if (first.get(p[0]) !== k || taken.has(p[0]) || p[1] !== pe[1]) continue
+      const d = Math.hypot(p[3] - pe[3], p[4] - pe[4])
+      if (d <= LINK_M + LINK_MS * (frames[k][0] - te) && d < bd) { bd = d; best = p; kb = k }
+    }
+    if (!best) continue
+    taken.add(best[0]); as.set(best[0], as.get(id) ?? id)
+    for (let k = ke + 1; k < kb; k++) {
+      const f = (frames[k][0] - te) / (frames[kb][0] - te)
+      fill.set(k, [...(fill.get(k) ?? []), [id, pe[1], pe[2], pe[3] + (best[3] - pe[3]) * f, pe[4] + (best[4] - pe[4]) * f, pe[5]]])
+    }
+  }
+  return frames.map((fr, k) => [fr[0], [...fr[1], ...(fill.get(k) ?? [])].map(p => as.has(p[0]) ? [as.get(p[0])!, ...p.slice(1)] as Dot : p), fr[2]])
+}
+
 /** Index of the last frame at or before t (frames sorted by time). */
 function frameAt(frames: Frame[], t: number) {
   let lo = 0, hi = frames.length - 1
@@ -47,7 +74,7 @@ export default function TacticalView({ match: m, video, options, onPick, drawing
   drawing: Drawing; draw?: boolean
 }) {
   const chunks = useRef(new Map<number, Frame[] | 'loading'>())
-  const [, setLoaded] = useState(0)   // bump to re-render when a chunk arrives
+  const [nLoaded, setLoaded] = useState(0)   // bump to re-render when a chunk arrives
   const [t, setT] = useState(0)
   const [hover, setHover] = useState<number | null>(null)
   const [error, setError] = useState('')
@@ -81,7 +108,8 @@ export default function TacticalView({ match: m, video, options, onPick, drawing
 
   // the current minute with its neighbours, so interpolation and trails work across a boundary
   const get = (k: number) => { const c = chunks.current.get(k); return Array.isArray(c) ? c : [] }
-  const frames = [...get(ci - 1), ...get(ci), ...get(ci + 1)]
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const frames = useMemo(() => link([...get(ci - 1), ...get(ci), ...get(ci + 1)]), [ci, nLoaded, m.id])
 
   const [events, setEvents] = useState<MatchEvent[]>([])
   useEffect(() => { if (options.mode === 'tracker' && !events.length) api.events(m.id).then(setEvents).catch(e => setError(String(e))) },
