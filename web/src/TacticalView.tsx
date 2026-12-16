@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
-import { api, clock, type Match, type MatchEvent, type Player } from './api'
+import { api, clock, src, type Match, type MatchEvent, type Player } from './api'
 import { DrawLayer, DrawToolbar, type Drawing } from './Draw'
 import { L, PitchBase, teamVar, W } from './Pitch'
 
@@ -69,7 +69,7 @@ export default function TacticalView({ match: m, video, options, onPick, drawing
         if (k < 0 || chunks.current.has(k)) continue
         chunks.current.set(k, 'loading')
         try {
-          const r = await fetch(`/api/matches/${m.id}/tracking?t0=${k * CHUNK_S}&t1=${(k + 1) * CHUNK_S}`)
+          const r = await fetch(src(`/api/matches/${m.id}/tracking?t0=${k * CHUNK_S}&t1=${(k + 1) * CHUNK_S}`))
           if (!r.ok) throw new Error(`tracking ${r.status}`)
           chunks.current.set(k, (await r.json()).frames)
           setLoaded(x => x + 1)

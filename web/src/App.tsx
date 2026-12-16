@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
-import { api, clock, type Calibration, type Match, type MatchSummary, type Player } from './api'
+import { api, clock, SHARE, type Calibration, type Match, type MatchSummary, type Player } from './api'
 import { L, LineupPitch, playerLabel, setPitch, teamVar } from './Pitch'
 import PlayerModal from './PlayerModal'
 import CalibrationDialog from './CalibrationDialog'
@@ -34,13 +34,13 @@ export default function App() {
           <a href="#/" aria-current={!labelling && !pitches && !frames ? 'page' : undefined}>Matches</a>
         </nav>
         <span className="spacer" />
-        <ProcessingBadge />
-        <details className="menu">
+        {!SHARE && <ProcessingBadge />}
+        {!SHARE && <details className="menu">
           <summary aria-current={labelling || pitches || frames ? 'page' : undefined}>Labelling tools</summary>
           <div onClick={e => ((e.currentTarget.parentElement as HTMLDetailsElement).open = false)}>
             <a href="#/label">Label the ball</a><a href="#/pitches">Label pitches</a><a href="#/frames">Label pitch frames</a>
           </div>
-        </details>
+        </details>}
       </header>
       <main>{frames ? <FrameLabel /> : pitches ? <PitchLabel /> : labelling ? <BallLabel /> : matchId ? <MatchPage id={matchId} onTitle={setTitle} /> : <MatchList />}</main>
     </>
@@ -59,11 +59,11 @@ function MatchList() {
       <div className="page-head">
         <div><h1>Matches</h1><p className="muted small" style={{ margin: '4px 0 0' }}>{list.length} analysed</p></div>
       </div>
-      <Uploads onReady={load} />
+      {!SHARE && <Uploads onReady={load} />}
       <div className="card">
         {!list.length ? <p className="empty">No matches yet. Import one with <code>python -m gegen.db import runs/NAME</code>.</p> : (
           <table className="match-table">
-            <thead><tr><th style={{ width: 130 }}>Date</th><th>Match</th><th style={{ width: 140 }}>Analysed</th><th style={{ width: 150 }}>Shot review</th></tr></thead>
+            <thead><tr><th style={{ width: 130 }}>Date</th><th>Match</th><th style={{ width: 140 }}>Analysed</th>{!SHARE && <th style={{ width: 150 }}>Shot review</th>}</tr></thead>
             <tbody>
               {list.map(m => (
                 <tr key={m.id} onClick={() => (location.hash = `#/match/${m.id}`)}>
@@ -78,7 +78,7 @@ function MatchList() {
                     <div className="match-title small muted">{m.title}</div>
                   </td>
                   <td className="ink-2">{Math.round(m.duration_min)} min</td>
-                  <td>{m.to_review ? <span className="review-badge">{m.to_review} to review</span> : <span className="muted small">done</span>}</td>
+                  {!SHARE && <td>{m.to_review ? <span className="review-badge">{m.to_review} to review</span> : <span className="muted small">done</span>}</td>}
                 </tr>
               ))}
             </tbody>
@@ -168,7 +168,7 @@ function MatchPage({ id, onTitle }: { id: number; onTitle: (t: string) => void }
   const [calib, setCalib] = useState<Calibration | null>(null)
   const [calibOpen, setCalibOpen] = useState(false)
   const [checkOpen, setCheckOpen] = useState(false)
-  useEffect(() => { api.calibration(id).then(setCalib).catch(() => {}) }, [id, calibOpen])
+  useEffect(() => { if (!SHARE) api.calibration(id).then(setCalib).catch(() => {}) }, [id, calibOpen])
   useEffect(() => {   // while the pitch is being mapped in the background, refresh the match when it's done
     if (calib?.status !== 'running') return
     const t = window.setInterval(() => api.calibration(id).then(c => {
@@ -206,7 +206,7 @@ function MatchPage({ id, onTitle }: { id: number; onTitle: (t: string) => void }
     setPicked(null)
   }
   const goals = [0, 1].map(side => shots.filter(s => s.side === side && s.outcome === 'goal'))
-  const TABS: [Tab, string, number?][] = [['overview', 'Overview'], ['stats', 'Stats'], ['lineups', 'Lineups', m.players.length], ['shots', 'Shot review', toReview || undefined]]
+  const TABS: [Tab, string, number?][] = [['overview', 'Overview'], ['stats', 'Stats'], ['lineups', 'Lineups', m.players.length], ...(SHARE ? [] : [['shots', 'Shot review', toReview || undefined] as [Tab, string, number?]])]
 
   return (
     <div className="match" style={teamColours(m)}>
@@ -238,10 +238,10 @@ function MatchPage({ id, onTitle }: { id: number; onTitle: (t: string) => void }
         <div className="meta">
           {m.played_on && <span><svg className="i" viewBox="0 0 16 16" aria-hidden><rect x="2" y="3" width="12" height="11" rx="2" /><path d="M2 7h12M5 1.5v3M11 1.5v3" /></svg>{m.played_on}</span>}
           <span><svg className="i" viewBox="0 0 16 16" aria-hidden><rect x="1.5" y="3.5" width="13" height="9" rx="1" /><path d="M8 3.5v9" /><circle cx="8" cy="8" r="1.8" /></svg>
-            {Math.round(m.pitch?.[0] ?? 105)} × {Math.round(m.pitch?.[1] ?? 68)} m pitch ·{' '}
-            <button className="linkish" onClick={() => calib?.status === 'missing' ? setCalibOpen(true) : setCheckOpen(true)}>Pitch map</button></span>
+            {Math.round(m.pitch?.[0] ?? 105)} × {Math.round(m.pitch?.[1] ?? 68)} m pitch{SHARE ? '' : ' · '}
+            {!SHARE && <button className="linkish" onClick={() => calib?.status === 'missing' ? setCalibOpen(true) : setCheckOpen(true)}>Pitch map</button>}</span>
           {m.camera && <span><svg className="i" viewBox="0 0 16 16" aria-hidden><rect x="1.5" y="4" width="9" height="8" rx="1.5" /><path d="M10.5 7l4-2v6l-4-2" /></svg>Camera about {m.camera.height} m high</span>}
-          <span>Download <a href={`/api/matches/${m.id}/report.pdf`} download>PDF</a> · <a href={`/api/matches/${m.id}/report.xlsx`} download>Excel</a></span>
+          <span>Download <a href={api.report(m.id, 'pdf')} download>PDF</a> · <a href={api.report(m.id, 'xlsx')} download>Excel</a></span>
         </div>
         <nav className="pagetabs" role="tablist" aria-label="Match sections">
           {TABS.map(([k, label, n]) => (
@@ -270,7 +270,7 @@ function MatchPage({ id, onTitle }: { id: number; onTitle: (t: string) => void }
         <div className="col-main">
           {m.media.length > 0 && (
             <section className="card" aria-label="Video">
-              <div className="card-head"><h2>Match video</h2><span className="sub">Space play · ←/→ 5 s · ,/. frame · S shot · G goal · F full screen</span></div>
+              <div className="card-head"><h2>Match video</h2><span className="sub">Space play · ←/→ 5 s · ,/. frame{SHARE ? '' : ' · S shot · G goal'} · F full screen</span></div>
               <div className="video-wrap">
                 <VideoPlayer match={m} media={media} setMedia={setMedia} video={video} onChanged={reload} onPick={setPicked} />
               </div>
@@ -305,7 +305,7 @@ function MatchPage({ id, onTitle }: { id: number; onTitle: (t: string) => void }
 
           {tab === 'lineups' && (
             <section className="card">
-              <div className="card-head"><h2>Lineups</h2><span className="sub">Click a player for stats and maps · add names in the player card</span>
+              <div className="card-head"><h2>Lineups</h2><span className="sub">Click a player for stats and maps{SHARE ? '' : ' · add names in the player card'}</span>
                 <div className="seg head-right" role="tablist" aria-label="Team">
                   {[...m.teams.map(t => t.name), 'Both'].map((label, i) => (
                     <button key={label} role="tab" aria-selected={view === i} onClick={() => setView(i)}>{label}</button>
@@ -354,8 +354,8 @@ function MatchPage({ id, onTitle }: { id: number; onTitle: (t: string) => void }
             )}
             <section className="card">
               <div className="card-head"><h2>Shots</h2><span className="sub num">{shots.length} · {onTarget} on target</span>
-                <button className="linkish head-right act" onClick={() => setTab('shots')}>Review<Chevron /></button></div>
-              {!shots.length ? <p className="empty">No shots yet. Press S while watching to add one.</p> : (
+                {!SHARE && <button className="linkish head-right act" onClick={() => setTab('shots')}>Review<Chevron /></button>}</div>
+              {!shots.length ? <p className="empty">No shots yet.{SHARE ? '' : ' Press S while watching to add one.'}</p> : (
                 <ul className="shot-list">
                   {shots.map(s => (
                     <li key={s.id}><button onClick={() => watch(s.t)} aria-label={`Watch ${s.outcome} by ${m.teams[s.side].name} at ${clock(s.t)}`}>

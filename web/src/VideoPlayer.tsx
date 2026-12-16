@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
-import { api, clock, type Match } from './api'
+import { api, clock, SHARE, type Match } from './api'
 import type { Player } from './api'
 import TacticalView, { DEFAULT_OPTIONS, type TacticalOptions } from './TacticalView'
 import { useDrawing } from './Draw'
@@ -228,9 +228,9 @@ export default function VideoPlayer({ match: m, media, setMedia, video, onChange
         </div>
       </div>
 
-      <VideoTagger match={m} video={video} onChanged={onChanged} onOpen={setTagging} />
+      {!SHARE && <VideoTagger match={m} video={video} onChanged={onChanged} onOpen={setTagging} />}
 
-      {prompted && (
+      {prompted && !SHARE && (
         <ShotPrompt match={m} shot={prompted}
                     onDone={() => { onChanged(); resume() }}
                     onRewatch={() => { setPromptId(null); seek(prompted.t - 5); video.current?.play() }}

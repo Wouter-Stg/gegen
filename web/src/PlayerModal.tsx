@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { api, clock, type Heat, type MatchEvent, type Player, type PlayerDetail, type Team } from './api'
+import { api, clock, SHARE, type Heat, type MatchEvent, type Player, type PlayerDetail, type Team } from './api'
 import { flipXY, L, PitchBase, teamVar, Tooltip, tipAt, W, type Tip } from './Pitch'
 
 type Props = {
@@ -82,11 +82,11 @@ export default function PlayerModal({ player, team, flip, onClose, onSaved, onWa
 
       <div className="modal-body">
         <div>
-          <form className="edit" onSubmit={save}>
+          {!SHARE && <form className="edit" onSubmit={save}>
             <label>Name<input value={name} onChange={e => setName(e.target.value)} placeholder="Player name" /></label>
             <label>Shirt<input value={number} onChange={e => setNumber(e.target.value)} inputMode="numeric" placeholder="#" /></label>
             <button className="primary" disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>
-          </form>
+          </form>}
           {error && <p className="error small" role="alert">{error}</p>}
           {groups.map(([title, tiles]) => (
             <div key={title} className="group">
