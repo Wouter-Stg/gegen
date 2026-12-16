@@ -633,6 +633,7 @@ main { max-width: 1312px; margin: 0 auto; padding: 24px 24px 64px; }
   .player video.pip.hidden { display: none; }
   .pip-resize { display: none; }
   .player.tactical-mode .controls { position: static; padding-top: 6px; }
+  .moments:has(.hint) { display: none; }   /* nothing drawn yet: no empty panel */
   .player.tactical-mode .tactical, .player.tactical-mode .tactical-msg { padding-bottom: 8px; }
 }
 @media (max-width: 640px) {
@@ -640,4 +641,8 @@ main { max-width: 1312px; margin: 0 auto; padding: 24px 24px 64px; }
   .shot-list .out { white-space: nowrap; }
   .modal-head { padding: 14px; }
   .modal-body { padding: 14px; gap: 16px; }
+}
+@media (max-width: 640px) {   /* the player is the container, so its own layout can't be in the container query */
+  .player.tactical-mode:not(.is-full) { display: flex; flex-direction: column; }
+  .player.tactical-mode:not(.is-full) .player-top { position: static; order: -1; align-self: flex-end; margin: 6px 6px 0; }
 }

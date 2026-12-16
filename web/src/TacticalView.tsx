@@ -61,6 +61,8 @@ export function link(frames: Frame[]): Frame[] {
   return frames.map((fr, k) => [fr[0], [...fr[1], ...(fill.get(k) ?? [])].map(p => as.has(p[0]) ? [as.get(p[0])!, ...p.slice(1)] as Dot : p), fr[2]])
 }
 
+const dotScale = () => Math.min(2, Math.max(1, 700 / innerWidth))   // 1 on desktop, ~1.9 on a 375 px phone
+
 /** Index of the last frame at or before t (frames sorted by time). */
 function frameAt(frames: Frame[], t: number) {
   let lo = 0, hi = frames.length - 1
@@ -78,6 +80,9 @@ export default function TacticalView({ match: m, video, options, onPick, drawing
   const [t, setT] = useState(0)
   const [hover, setHover] = useState<number | null>(null)
   const [error, setError] = useState('')
+  // dots and labels are sized in pitch metres: on a phone-width board they'd be a few pixels, so draw them bigger
+  const [k, setK] = useState(() => dotScale())
+  useEffect(() => { const on = () => setK(dotScale()); addEventListener('resize', on); return () => removeEventListener('resize', on) }, [])
 
   // follow the video clock every animation frame (timeupdate is only ~4 Hz)
   useEffect(() => {
@@ -259,7 +264,7 @@ export default function TacticalView({ match: m, video, options, onPick, drawing
           const name = options.labels === 'names' && info ? (info.name ?? info.position) : ''
           const r = p.team < 0 ? 0.9 : 1.6
           return (
-            <g key={p.id} transform={`translate(${p.x} ${p.y})`} className={info ? 'tac-player' : undefined}
+            <g key={p.id} transform={`translate(${p.x} ${p.y}) scale(${k})`} className={info ? 'tac-player' : undefined}
                onClick={info ? () => onPick(info) : undefined} onMouseEnter={() => setHover(p.id)} onMouseLeave={() => setHover(null)}>
               {info && <circle r={r + 1.6} fill="transparent" />}
               <circle r={r} fill={p.team < 0 ? 'var(--muted)' : teamVar(p.team)} fillOpacity={p.est ? 0.35 : 1}
@@ -273,7 +278,7 @@ export default function TacticalView({ match: m, video, options, onPick, drawing
             </g>
           )
         })}
-        {ball && <circle cx={ball[0]} cy={ball[1]} r={0.8} fill="#fff" stroke="#0b0b0b" strokeWidth={0.3} pointerEvents="none" />}
+        {ball && <circle cx={ball[0]} cy={ball[1]} r={0.8 * k} fill="#fff" stroke="#0b0b0b" strokeWidth={0.3} pointerEvents="none" />}
         {drawLayer}
       </PitchBase>
       {draw && <DrawToolbar d={drawing} t={t} onSeek={seekTo} />}
