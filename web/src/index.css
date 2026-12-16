@@ -418,6 +418,8 @@ svg.i { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-widt
 .topbar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 28px; height: 56px; padding: 0 max(24px, calc((100vw - 1312px) / 2));
   background: rgba(10, 11, 13, .85); backdrop-filter: blur(12px); border-bottom: 1px solid var(--border); }
 .topbar .spacer { flex: 1; }
+.gh-link { display: flex; color: var(--ink-2); }
+.gh-link:hover { color: var(--ink); }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; letter-spacing: -.02em; text-decoration: none; }
 .brand .mark { width: 24px; height: 24px; }
 .appnav { display: flex; gap: 4px; }
