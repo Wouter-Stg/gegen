@@ -59,8 +59,18 @@ export type Tool = 'pen' | 'arrow' | 'line' | 'ellipse' | 'rect' | 'circle'   //
 export type Shape = { tool: Tool; color: string; pts: [number, number][] }
 export type DrawingRec = { id: number; t: number; shapes: Shape[]; visible: boolean; duration: number }
 
+// share build (VITE_SHARE=1): a read-only copy served as static files made by `python -m gegen.share`; drawings stay in the browser
+export const SHARE = import.meta.env.VITE_SHARE === '1'
+/** The URL of an API resource: in the share build, its static file (query folded into the name, JSON gets .json). */
+export function src(url: string): string {
+  if (!SHARE) return url
+  const [path, q] = url.split('?')
+  const f = '/data' + path.slice(4) + (q ? '@' + q : '')
+  return /\.\w+$/.test(path) ? f : /\/video\/\w+$/.test(path) ? f + '.mp4' : f + '.json'
+}
+
 async function get<T>(url: string): Promise<T> {
-  const r = await fetch(url)
+  const r = await fetch(src(url))
   if (!r.ok) throw new Error(`${r.status} ${url}`)
   return r.json()
 }
@@ -87,6 +97,27 @@ export function uploadVideo(file: File, meta: { title?: string; played_on?: stri
   xhr.open('PUT', `/api/uploads?${q}`)
   xhr.send(file)
   return { done, abort: () => xhr.abort() }
+}
+
+type Stored = DrawingRec & { match: number }
+const KEY = 'gegen-drawings'
+const local = (): Stored[] => JSON.parse(localStorage.getItem(KEY) ?? '[]')
+const keep = (all: Stored[]) => localStorage.setItem(KEY, JSON.stringify(all))
+const browserDrawings = {
+  drawings: async (matchId: number): Promise<DrawingRec[]> => local().filter(d => d.match === matchId).sort((a, b) => a.t - b.t),
+  addDrawing: async (matchId: number, d: { t: number; shapes: Shape[] }): Promise<DrawingRec> => {
+    const all = local(), rec = { id: Math.max(0, ...all.map(x => x.id)) + 1, t: d.t, shapes: d.shapes, visible: true, duration: 20, match: matchId }
+    keep([...all, rec])
+    return rec
+  },
+  editDrawing: async (id: number, d: { shapes?: Shape[]; visible?: boolean; duration?: number }): Promise<DrawingRec> => {
+    const all = local(), i = all.findIndex(x => x.id === id)
+    if (i < 0) throw new Error('drawing not found')
+    all[i] = { ...all[i], ...d }
+    keep(all)
+    return all[i]
+  },
+  deleteDrawing: async (id: number) => { keep(local().filter(x => x.id !== id)); return { deleted: id } },
 }
 
 export const api = {
@@ -140,8 +171,10 @@ export const api = {
   addDrawing: (matchId: number, d: { t: number; shapes: Shape[] }) => send<DrawingRec>(`/api/matches/${matchId}/drawings`, 'POST', d),
   editDrawing: (id: number, d: { shapes?: Shape[]; visible?: boolean; duration?: number }) => send<DrawingRec>(`/api/drawings/${id}`, 'PATCH', d),
   deleteDrawing: (id: number) => send<{ deleted: number }>(`/api/drawings/${id}`, 'DELETE'),
-  video: (id: number, which: string) => `/api/matches/${id}/video/${which}`,
-  map: (playerId: number, kind: 'heat' | 'passes' | 'shots') => `/api/players/${playerId}/map/${kind}.png`,
+  video: (id: number, which: string) => src(`/api/matches/${id}/video/${which}`),
+  map: (playerId: number, kind: 'heat' | 'passes' | 'shots') => src(`/api/players/${playerId}/map/${kind}.png`),
+  report: (matchId: number, kind: 'pdf' | 'xlsx') => src(`/api/matches/${matchId}/report.${kind}`),
+  ...(SHARE ? browserDrawings : {}),
 }
 
 export const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`
