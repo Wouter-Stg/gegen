@@ -208,8 +208,10 @@ def cluster_team(fr, looks, target=OUTFIELD, tall=None):
     # correction passes (constrained k-means): each piece out, then back to the person it now looks most like and fits;
     # unwinds early wrong merges, which made results swing with the look-alike's training seed (Sunday 85-98% precision)
     def refresh(k):
-        v = np.sum([looks[q.id] * q.n for q in held[k] if q.id in looks], 0)
-        kv[k] = v / (np.linalg.norm(v) + 1e-9)
+        vs = [looks[q.id] * q.n for q in held[k] if q.id in looks]
+        if vs:   # else emptied (its only piece is out being re-placed): keep its look, so that piece can come back
+            v = np.sum(vs, 0)
+            kv[k] = v / (np.linalg.norm(v) + 1e-9)
         hs = [(tall[q.id] * q.n, q.n) for q in held[k] if q.id in tall]
         kh[k] = sum(a for a, _ in hs) / sum(b for _, b in hs) if hs else None
     for _ in range(REFINE_PASSES if REFINE else 0):
