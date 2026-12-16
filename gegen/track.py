@@ -1,6 +1,7 @@
 """Stages 1-2.
 
-detect(): RF-DETR on every Nth frame → raw detections + shirt colour (slow, GPU; cached as detections.parquet).
+detect(): RF-DETR on every Nth frame → raw detections + shirt colour + camera motion (slow, GPU; cached as
+          detections.parquet and motion.npy).
 track():  BoT-SORT with camera-motion compensation over the cached detections (fast; re-run freely).
 """
 import cv2
@@ -31,19 +32,26 @@ def pitch_green(video, dets, n=40):
     Pitches differ: floodlit 3G at night is far less saturated (median S ~33) than grass by day (~160), and sunny
     or dry grass is yellower (hue ~26) than the default band starts (30). The default bound is only ever widened."""
     d = dets[(dets.kind == "player") & (dets.conf > 0.6)]
-    cap, px = cv2.VideoCapture(str(video)), []
+    cap, samples = cv2.VideoCapture(str(video)), []
     for fr in d.frame.unique()[np.linspace(0, d.frame.nunique() - 1, min(n, d.frame.nunique())).astype(int)]:
         cap.set(cv2.CAP_PROP_POS_FRAMES, int(fr))
         ok, f = cap.read()
-        if not ok:
-            continue
+        if ok:
+            samples.append((f, d[d.frame == fr]))
+    cap.release()
+    return green_bound(samples)
+
+
+def green_bound(samples):
+    """pitch_green from (frame, confident player rows) pairs."""
+    px = []
+    for f, rows in samples:
         hsv = cv2.cvtColor(f, cv2.COLOR_BGR2HSV)
-        for r in d[d.frame == fr].itertuples():
+        for r in rows.itertuples():
             x, y = int((r.x0 + r.x1) / 2), int(r.y1)
             p = hsv[y:y + 8, max(0, x - 6):x + 6].reshape(-1, 3)
             if len(p):
                 px.append(np.median(p, 0))
-    cap.release()
     if len(px) < 50:
         return GREEN_LO
     px = np.array(px)
@@ -52,6 +60,20 @@ def pitch_green(video, dets, n=40):
         return GREEN_LO
     h, s, v = np.median(px, 0)
     return (int(min(GREEN_LO[0], h - 10)), int(np.clip(0.4 * s, 12, GREEN_LO[1])), int(np.clip(0.4 * v, 20, GREEN_LO[2])))
+
+
+def on_ground(f, x0, x1, y1, lo):
+    """on_grass judged against this video's own green. Floodlit pitches: each player stands on their own dark
+    shadow, so look at a patch as wide as the player."""
+    if lo[1] >= GREEN_LO[1]:
+        return on_grass(f, int((x0 + x1) / 2), int(y1), lo)
+    return on_grass(f, int((x0 + x1) / 2), int(y1), lo, half_w=max(6, int(x1 - x0)), share=0.25)
+
+
+def new_cmc():
+    """BoT-SORT's own camera-motion estimator, as BoTSORTTracker builds it by default."""
+    from trackers import CMC, CMCConfig
+    return CMC(CMCConfig(method="sparseOptFlow", downscale=2))
 
 
 def torso_color(frame, box):
@@ -93,15 +115,31 @@ def detect(video, stride=2, batch=4, person_min=0.2, ball_min=0.1, max_balls=5, 
         predict = model.inference(batch_size=batch, dtype=torch.float16).predict
     # fine-tuned football model (classes football=0, player=1) vs. generic COCO (person=1, sports ball=37)
     ball_id, person_id = (0, 1) if weights else (BALL, PERSON)
-    rows, buf = [], []
+    rows, buf, motion, cmc = [], [], [], new_cmc()
 
-    def flush():
-        imgs = [f[:, :, ::-1].copy() for _, f in buf]
+    def infer(frames_bgr):
+        imgs = [f[:, :, ::-1].copy() for f in frames_bgr]
         n = len(imgs)
         imgs += [imgs[-1]] * (batch - n) if fast else []   # compiled batch size is fixed: pad the last batch
         dets = predict(imgs, threshold=min(person_min, ball_min))
-        dets = (dets if isinstance(dets, list) else [dets])[:n]
-        for (i, f), d in zip(buf, dets):
+        return (dets if isinstance(dets, list) else [dets])[:n]
+
+    # this video's pitch green, from a first look at frames across the whole match (as pitch_green does)
+    cap = cv2.VideoCapture(str(video))
+    total, samples = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)), []
+    for fr in np.unique(np.linspace(0, max(0, total - 1) // stride, 40).astype(int) * stride):
+        cap.set(cv2.CAP_PROP_POS_FRAMES, int(fr))
+        ok, f = cap.read()
+        if ok:
+            samples.append(f)
+    cap.release()
+    looks = [d for k in range(0, len(samples), batch) for d in infer(samples[k:k + batch])]
+    lo = green_bound([(f, pd.DataFrame(d.xyxy[(d.class_id == person_id) & (d.confidence > 0.6)], columns=["x0", "y0", "x1", "y1"]))
+                      for f, d in zip(samples, looks)])
+    print(f"pitch colour: lower HSV bound {lo}")
+
+    def flush():
+        for (i, f), d in zip(buf, infer([f for _, f in buf])):
             balls = d[d.class_id == ball_id]
             for k in np.argsort(-balls.confidence)[:max_balls]:
                 x0, y0, x1, y1 = balls.xyxy[k]
@@ -110,10 +148,12 @@ def detect(video, stride=2, batch=4, person_min=0.2, ball_min=0.1, max_balls=5, 
             for box, conf in zip(people.xyxy, people.confidence):
                 L, A, B = torso_color(f, box)
                 rows.append(dict(frame=i, kind="player", conf=conf, x0=box[0], y0=box[1], x1=box[2], y1=box[3],
-                                 L=L, A=A, B=B, grass=on_grass(f, int((box[0] + box[2]) / 2), int(box[3]))))
+                                 L=L, A=A, B=B, grass=on_grass(f, int((box[0] + box[2]) / 2), int(box[3])),
+                                 ground=on_ground(f, box[0], box[2], box[3], lo)))
         buf.clear()
 
     for i, f in frames(video, stride):
+        motion.append(cmc.estimate(f))   # the camera follow BoT-SORT needs, so tracking never decodes the video again
         buf.append((i, f))
         if len(buf) == batch:
             flush()
@@ -121,37 +161,41 @@ def detect(video, stride=2, batch=4, person_min=0.2, ball_min=0.1, max_balls=5, 
         flush()
     df = pd.DataFrame(rows)
     df["t"] = df.frame / fps
-    return df, fps
+    return df, fps, np.array(motion, dtype=np.float32)
 
 
-def track(video, dets, fps, stride, person_conf=0.35):
-    """BoT-SORT over cached player detections. Decodes frames again only for camera-motion compensation.
-    Returns tracked players only (balls are handled by ball.path)."""
+def track(video, dets, fps, stride, person_conf=0.35, motion=None):
+    """BoT-SORT over cached player detections. With the camera motion and ground check saved by detect() it never
+    touches the video; older caches decode it again for both. Returns tracked players only (balls: ball.path)."""
     from trackers import BoTSORTTracker
     tracker = BoTSORTTracker(frame_rate=fps / stride, lost_track_buffer=round(3 * fps / stride),
                              track_activation_threshold=0.4, high_conf_det_threshold=0.5)
     players = dets[(dets.kind == "player") & (dets.conf >= person_conf)].reset_index(drop=True)
-    lo = pitch_green(video, players)
-    print(f"pitch colour: lower HSV bound {lo}")
+    cached = motion is not None and "ground" in players
+    if cached:
+        players = players[players.ground.astype(bool)]
+        steps = ((k * stride, None) for k in range(len(motion)))   # the k-th sampled frame, as frames() yields them
+    else:
+        lo = pitch_green(video, players)
+        print(f"pitch colour: lower HSV bound {lo}")
+        steps = frames(video, stride)
     by_frame = dict(tuple(players.groupby("frame")))
-    ids = np.full(len(players), -1)
-    for i, f in frames(video, stride):
+    ids = np.full(len(dets), -1)
+    for k, (i, f) in enumerate(steps):
         g = by_frame.get(i)
-        if g is not None:   # on the pitch, judged against this video's own green
-            # floodlit pitches: each player stands on their own dark shadow, so look at a patch as wide as the player
-            kw = {} if lo[1] >= GREEN_LO[1] else lambda r: dict(half_w=max(6, int(r.x1 - r.x0)), share=0.25)
-            g = g[[on_grass(f, int((r.x0 + r.x1) / 2), int(r.y1), lo, **(kw(r) if kw else {})) for r in g.itertuples()]]
+        if g is not None and not cached:   # on the pitch, judged against this video's own green
+            g = g[[on_ground(f, r.x0, r.x1, r.y1, lo) for r in g.itertuples()]]
         if g is None or g.empty:
             d = sv.Detections.empty()
             d.data["row"] = np.array([], dtype=int)
         else:
             d = sv.Detections(xyxy=g[["x0", "y0", "x1", "y1"]].values.astype(float), confidence=g.conf.values,
                               class_id=np.full(len(g), PERSON), data={"row": g.index.values})
-        out = tracker.update(d, f)
+        out = tracker.update(d, cmc_transform=motion[k]) if cached else tracker.update(d, f)
         if len(out):
             keep = out.tracker_id >= 0
             ids[out.data["row"][keep]] = out.tracker_id[keep]
-    players["id"] = ids
+    players = players.assign(id=ids[players.index.values])
     players = players[players.id >= 0].copy()
     players["x"] = (players.x0 + players.x1) / 2
     players["y"] = players.y1

@@ -123,17 +123,19 @@ def main():
         meta = json.loads(meta_path.read_text())
     else:
         from .track import detect
-        dets, fps = detect(a.video, stride=a.stride, resolution=a.resolution, weights=a.weights, fast=a.fast)
+        dets, fps, motion = detect(a.video, stride=a.stride, resolution=a.resolution, weights=a.weights, fast=a.fast)
         dets.to_parquet(det_path)
+        np.save(a.out / "motion.npy", motion)
         meta = {"fps": fps, "stride": a.stride, "video": str(a.video), "resolution": a.resolution, "weights": a.weights}
         meta_path.write_text(json.dumps(meta))
-    # tracking decodes the whole video again (camera-motion compensation): cache it too
+    # older caches have no motion.npy: tracking then decodes the whole video again, so cache it too
     trk_path = a.out / "players_tracked.parquet"
     if trk_path.exists() and not a.retrack:
         players = pd.read_parquet(trk_path)
     else:
         from .track import track
-        players = track(a.video, dets, meta["fps"], meta["stride"])
+        mo = a.out / "motion.npy"
+        players = track(a.video, dets, meta["fps"], meta["stride"], motion=np.load(mo) if mo.exists() else None)
         players.to_parquet(trk_path)
     if a.detect_only:
         return

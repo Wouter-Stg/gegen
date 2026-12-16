@@ -202,7 +202,9 @@ class Runner:
         if cancel_flag(self.job["id"]).exists():   # a separate file: the API never writes the job file while it runs
             if self.proc and self.proc.poll() is None:
                 if os.name == "nt":
-                    self.proc.kill()   # no process groups on Windows
+                    # no process groups on Windows: /T also ends the pitch finder's pool workers, which kill() orphaned
+                    subprocess.run(["taskkill", "/F", "/T", "/PID", str(self.proc.pid)], capture_output=True,
+                                   creationflags=0x0800_0000)   # CREATE_NO_WINDOW
                 else:
                     os.killpg(self.proc.pid, signal.SIGTERM)
             raise Cancelled()
