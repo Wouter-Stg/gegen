@@ -27,7 +27,17 @@ else die "Python 3.12 is missing (or install uv: https://docs.astral.sh/uv/)"; f
 say "Python environment"
 [ -x .venv/bin/python ] || "${PY[@]}"
 if have nvidia-smi && nvidia-smi >/dev/null 2>&1; then
-  echo "NVIDIA GPU found: installing PyTorch with CUDA 12.6"; INDEX=https://download.pytorch.org/whl/cu126
+  # RTX 50-series (Blackwell, compute capability 10+) has no kernels in the CUDA 12.6 build the test matches ran on,
+  # so it gets the CUDA 13.0 build of the same PyTorch. Older cards keep CUDA 12.6.
+  CAP=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | cut -d. -f1 | sort -n | tail -1 || true)
+  DRIVER=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1 | cut -d. -f1 || true)
+  if [[ $CAP =~ ^[0-9]+$ ]] && (( CAP >= 10 )); then
+    echo "NVIDIA GPU found (compute capability $CAP): installing PyTorch with CUDA 13.0"; INDEX=https://download.pytorch.org/whl/cu130
+    [[ $DRIVER =~ ^[0-9]+$ ]] && (( DRIVER >= 580 )) ||
+      printf '\033[33mWarning: CUDA 13.0 needs NVIDIA driver 580 or newer (you have %s). Update it from nvidia.com/drivers.\033[0m\n' "${DRIVER:-unknown}"
+  else
+    echo "NVIDIA GPU found: installing PyTorch with CUDA 12.6"; INDEX=https://download.pytorch.org/whl/cu126
+  fi
 elif [ "$(uname)" = Linux ]; then
   echo "No NVIDIA GPU: installing CPU PyTorch (a full match will take hours)"; INDEX=https://download.pytorch.org/whl/cpu
 else INDEX=""; fi

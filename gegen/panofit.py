@@ -713,6 +713,10 @@ def main(match_id, what):
         if what == "build":
             # keep the turns the map is made with: later saves rotate these, not an already-rotated camera
             full = pd.read_parquet(run / "camera.parquet").drop_duplicates("t").sort_values("t")
+            if "h0" in full:   # one homography per frame (how uploads are mapped): no single turning camera to stitch
+                # (splitting them into turns from one spot was tried on a Veo clip: 70-100 px off, nothing usable)
+                raise RuntimeError("this match's pitch was mapped frame by frame, which the stitched view can't use yet. "
+                                   "Use Set pitch points on the match page to fix the pitch instead.")
             full.to_parquet(run / "pitchmap_camera_all.parquet")
             refind_lost(run, video, progress=lambda m: _job(run, state="running", step=m))
             _job(run, state="running", step="stitching the whole match into one picture")

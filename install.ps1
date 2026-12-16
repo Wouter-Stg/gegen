@@ -26,7 +26,20 @@ else { Die "Python 3.12 is missing (https://www.python.org, or uv: https://docs.
 Say "Python environment"
 if (-not (Test-Path $Py)) { & $MakeVenv }
 if ((Have nvidia-smi) -and (& { nvidia-smi *> $null; $LASTEXITCODE -eq 0 })) {
-  Write-Host "NVIDIA GPU found: installing PyTorch with CUDA 12.6"; $Index = "https://download.pytorch.org/whl/cu126"
+  # RTX 50-series (Blackwell, compute capability 10+) has no kernels in the CUDA 12.6 build the test matches ran on,
+  # so it gets the CUDA 13.0 build of the same PyTorch. Older cards keep CUDA 12.6.
+  $Cap = 0.0; $Driver = 0.0
+  try {
+    nvidia-smi --query-gpu=compute_cap,driver_version --format=csv,noheader 2>$null | ForEach-Object {
+      $f = $_ -split ","; $Cap = [Math]::Max($Cap, [double]$f[0].Trim()); $Driver = [double](($f[1].Trim() -split "\.")[0])
+    }
+  } catch {}   # drivers too old to report compute_cap are also too old for a Blackwell card
+  if ($Cap -ge 10) {
+    Write-Host "NVIDIA GPU found (compute capability $Cap): installing PyTorch with CUDA 13.0"; $Index = "https://download.pytorch.org/whl/cu130"
+    if ($Driver -lt 580) { Write-Host "Warning: CUDA 13.0 needs NVIDIA driver 580 or newer (you have $Driver). Update it from nvidia.com/drivers." -ForegroundColor Yellow }
+  } else {
+    Write-Host "NVIDIA GPU found: installing PyTorch with CUDA 12.6"; $Index = "https://download.pytorch.org/whl/cu126"
+  }
 } else {
   Write-Host "No NVIDIA GPU: installing CPU PyTorch (a full match will take hours)"; $Index = "https://download.pytorch.org/whl/cpu"
 }

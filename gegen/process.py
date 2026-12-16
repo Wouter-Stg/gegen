@@ -211,10 +211,10 @@ class Runner:
 
     def sub(self, args, on_tick, env=None):
         """Run a pipeline command; call on_tick(output_chunk, elapsed) about once a second."""
-        logf = open(self.run_dir / "process.log", "a")
+        logf = open(self.run_dir / "process.log", "a", encoding="utf-8")   # not the Windows code page: progress bars are block characters
         logf.write(f"\n$ {' '.join(map(str, args))}\n")
         logf.flush()
-        self.proc = subprocess.Popen([sys.executable, *map(str, args)], cwd=self.root, env=dict(os.environ, **(env or {})),
+        self.proc = subprocess.Popen([sys.executable, *map(str, args)], cwd=self.root, env={**os.environ, "PYTHONUTF8": "1", **(env or {})},
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
         self.job["child_pid"] = self.proc.pid
         os.set_blocking(self.proc.stdout.fileno(), False)
@@ -357,8 +357,10 @@ def ensure_worker():
     if WORKER_PID.exists() and alive(WORKER_PID.read_text().strip()):
         return
     log = open(JOBS / "worker.log", "a")   # a worker crash leaves its traceback here
+    # UTF-8 mode, as the launcher sets: started by a plain `python -m gegen.api` on Windows, the worker and the pipeline
+    # would otherwise write logs in the code page, which can't hold progress-bar characters, and stop at about 1%.
     subprocess.Popen([sys.executable, "-m", "gegen.process", "work"], cwd=db.ROOT, start_new_session=True,
-                     stdout=log, stderr=log)
+                     stdout=log, stderr=log, env=dict(os.environ, PYTHONUTF8="1"))
 
 
 if __name__ == "__main__":
