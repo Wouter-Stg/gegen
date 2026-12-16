@@ -67,6 +67,11 @@ def _camera(run):
         if (run / f).exists():
             d = json.loads((run / f).read_text())
             return camera_view(d[key] if key else d)
+    if (run / "camera_C.npy").exists() and (run / "pitch.json").exists():   # any other fitted camera (gegen.steady, by hand)
+        C, pz = np.load(run / "camera_C.npy"), json.loads((run / "pitch.json").read_text())
+        if len(C) >= 3 and abs(C[2]) > 0.5:   # zeros: an image-only follow with no camera position
+            back = max(C[1] - pz["W"], -C[1], 0.0)
+            return camera_view(dict(h=abs(C[2]), Y=back + pz["W"] / 2, W=pz["W"]))
     return None
 
 
