@@ -37,7 +37,7 @@ export default function VideoPlayer({ match: m, media, setMedia, video, onChange
   const source = lastSource.current
   const [opts, setOpts] = useState<TacticalOptions>(DEFAULT_OPTIONS)
   const [pip, setPip] = useState(true)
-  const [draw, setDraw] = useState(true)
+  const [draw, setDraw] = useState(() => !matchMedia('(max-width: 640px)').matches)   // off on phones: the tools take half the screen
   const drawing = useDrawing(m.id, m.duration_min * 60)
   // the picture-in-picture video on the tactical board: drag to move, corner to resize (px in the player box)
   const [pipBox, setPipBox] = useState<{ x: number; y: number; w: number } | null>(() => {
