@@ -34,6 +34,7 @@ const MIN_DISK_GB: f64 = 15.0; // PyTorch with CUDA, Python, models and the down
 const MIN_RAM_GB: f64 = 8.0;
 const MIN_VRAM_GB: f64 = 4.0; // the detector at full size; less runs out of GPU memory
 const MIN_DRIVER: f64 = 528.0; // CUDA 12.6 PyTorch on Windows (Linux: 525)
+const MIN_DRIVER_CU130: f64 = 580.0; // CUDA 13.0 PyTorch, which RTX 50-series (Blackwell) cards need
 
 pub type Res<T> = Result<T, String>;
 
@@ -243,7 +244,8 @@ pub fn check_system(root: &Path) -> (Vec<Check>, Verdict) {
             } else {
                 add(true, format!("Graphics memory: {vram_gb:.0} GB"), "", Verdict::Ready);
             }
-            if driver < MIN_DRIVER - if cfg!(windows) { 0.0 } else { 3.0 } {
+            let min = if blackwell() { MIN_DRIVER_CU130 } else { MIN_DRIVER - if cfg!(windows) { 0.0 } else { 3.0 } };
+            if driver < min {
                 add(false, format!("NVIDIA driver {driver}"), "Too old for Gegen. Update it from nvidia.com/drivers, then open this again.", Verdict::Stop);
             } else {
                 add(true, format!("NVIDIA driver {driver}"), "", Verdict::Ready);
@@ -298,6 +300,16 @@ fn gpu() -> Gpu {
 
 fn has_nvidia() -> bool {
     matches!(gpu(), Gpu::Ready { .. })
+}
+
+/// An RTX 50-series (Blackwell, compute capability 10 or more) card. The CUDA 12.6 PyTorch the test matches ran on
+/// has no kernels for these, so they get the CUDA 13.0 build of the same version. A driver too old to report
+/// compute_cap is too old for one of these cards anyway.
+fn blackwell() -> bool {
+    let out = quiet(Command::new("nvidia-smi").args(["--query-gpu=compute_cap", "--format=csv,noheader"])).output();
+    let Ok(out) = out else { return false };
+    out.status.success()
+        && String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.trim().parse::<f64>().ok()).any(|cap| cap >= 10.0)
 }
 
 /// Free space on the install drive and total memory, in GB (None when it can't be read).
@@ -380,8 +392,18 @@ fn setup(root: &Path, w: &mut Work) -> Res<()> {
     }
     let gpu = has_nvidia();
     w.step(if gpu { "PyTorch for NVIDIA cards (about 3 GB, the longest step)" } else { "PyTorch" });
-    let index = if gpu { "https://download.pytorch.org/whl/cu126" } else { "https://download.pytorch.org/whl/cpu" };
-    w.cmd(Command::new(&uv).args(["pip", "install", "--python"]).arg(&py).args(TORCH).args(["--index-url", index]).current_dir(root).envs(env.clone()))?;
+    let index = match (gpu, gpu && blackwell()) {
+        (true, true) => "https://download.pytorch.org/whl/cu130",
+        (true, false) => "https://download.pytorch.org/whl/cu126",
+        _ => "https://download.pytorch.org/whl/cpu",
+    };
+    // An install from before Blackwell cards got CUDA 13.0 has the CUDA 12.6 build, which already counts as
+    // torch==2.14.1 to uv: swap it once, on the next update.
+    let cuda = quiet(Command::new(&py).args(["-c", "import torch; print(torch.version.cuda)"])).output();
+    let on_cu13 = cuda.map(|o| String::from_utf8_lossy(&o.stdout).trim().starts_with("13.")).unwrap_or(false);
+    let swap: &[&str] =
+        if index.ends_with("cu130") && !on_cu13 { &["--reinstall-package", "torch", "--reinstall-package", "torchvision"] } else { &[] };
+    w.cmd(Command::new(&uv).args(["pip", "install", "--python"]).arg(&py).args(TORCH).args(swap).args(["--index-url", index]).current_dir(root).envs(env.clone()))?;
     w.step("Python packages");
     w.cmd(Command::new(&uv).args(["pip", "install", "--python"]).arg(&py).args(["-r", "requirements.lock"]).current_dir(root).envs(env))?;
     for (file, name, url) in MODELS {
