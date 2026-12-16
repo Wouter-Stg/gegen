@@ -2,15 +2,15 @@
 
 Writes OUT/data/... (every API answer the share build of the web app asks for, at the file names web/src/api.ts
 `src()` maps them to). Build the app with `VITE_SHARE=1 npm run build -- --outDir OUT`. Videos are not copied:
-serve OUT/data/matches/ID/video/original.mp4 yourself (the share site keeps only the original video + tactical board)."""
-import json, math, sys
+serve OUT/data/matches/ID/video/KIND.mp4 yourself for each KIND in GEGEN_SHARE_MEDIA (tactical needs no file)."""
+import json, math, os, sys
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
 from .api import TRACK_WINDOW_S, app
 
-SHOW = ["original", "tactical"]
+SHOW = os.environ.get("GEGEN_SHARE_MEDIA", "review,original,tactical").split(",")   # videos the site will host
 
 
 def save(out: Path, url: str, body: bytes):

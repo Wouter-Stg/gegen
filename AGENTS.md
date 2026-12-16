@@ -44,6 +44,7 @@ and a moving tactical board. Everything runs on the user's own computer; footage
 | `web/` | React + Vite + TypeScript app |
 | `launcher/` | Rust installer, updater and launcher (`gegen-setup.exe`), built by `.github/workflows/release.yml` |
 | `tests/` | Assert-based self-checks; each prints `ok` |
+| `docs/agents/`, `tools/` | Step-by-step guides and scripts for fixing a match by hand with an agent (pitch, goals, re-runs, share site) |
 
 Not in the repository: videos (`data/raw/`), analysed runs (`runs/`), the database, and model weights
 (`models/`). The detector is a fine-tuned RF-DETR; the pitch-keypoint model is a fine-tuned PnLCalib HRNet.

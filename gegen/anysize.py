@@ -321,10 +321,26 @@ def from_clicks(landmarks, players, size=(1920, 1080), log=print):
         marks.update(circle_r=float(q[7]))
     if seen & {13, 14, 17, 18}:
         marks.update(goal_w=float(q[2]))
+    # place every point with the markings that get drawn: a marking the fit didn't see (e.g. the circle, when its
+    # frame dropped out) is left unmeasured in q and could be anything (a 50 m circle put clicks 400 m off the pitch)
+    q = q.copy()
+    q[2:8] = [marks["goal_w"], marks["gbox_d"], marks["gbox_w"], marks["box_d"], marks["box_w"], marks["circle_r"]]
     log(f"pitch from your points: {q[0]:.1f} x {q[1]:.1f} m, camera {abs(best['C'][2]) * s:.1f} m up, "
         f"fit error {best['med_err']:.1f} px, {len(hs)} players")
-    out = []
+    # fitted frames: points spread over the whole pitch from the one shared camera. Clicks on a zoomed-in camera sit
+    # in a thin strip on the far side, and a homography from those alone throws the near side into the sky.
+    cam, fitted, out = P.Camera(best["C"], size), {}, []
+    gx, gy = np.meshgrid(np.linspace(0, best["q"][0], 5), np.linspace(0, best["q"][1], 5))
+    for f, p in zip(best["frames"], best["ps"]):
+        uvw = np.c_[gx.ravel(), gy.ravel(), np.ones(gx.size)] @ cam.H(p).T
+        ok = uvw[:, 2] > 1e-9   # in front of the camera
+        uv = uvw[ok, :2] / uvw[ok, 2:]
+        fitted[f["t"]] = [[round(float(x * s), 2), round(float(y * s), 2), float(u), float(v)]
+                          for x, y, (u, v) in zip(gx.ravel()[ok], gy.ravel()[ok], uv)]
     for fr in landmarks["frames"]:
+        if len(fitted.get(fr["t"], [])) >= 4:
+            out.append(dict(t=fr["t"], points=fitted[fr["t"]]))
+            continue
         pts = []
         for x, y, u, v in fr["points"]:
             k = next((i + 1 for i, p in enumerate(_KP) if abs(p[0] - x) < 0.05 and abs(p[1] - y) < 0.05 and world_fn(i + 1)), None)
