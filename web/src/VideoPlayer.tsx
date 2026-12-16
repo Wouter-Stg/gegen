@@ -263,15 +263,15 @@ export default function VideoPlayer({ match: m, media, setMedia, video, onChange
           <button className="pc" onClick={toggle} aria-label={playing ? 'Pause' : 'Play'} title="Play / pause (Space)"><Ico d={playing ? I.pause : I.play} fill /></button>
           <button className="pc" onClick={() => step(-5)} aria-label="Back 5 seconds" title="Back 5 s (←)"><Ico d={I.back} />5</button>
           <button className="pc" onClick={() => step(5)} aria-label="Forward 5 seconds" title="Forward 5 s (→)">5<Ico d={I.fwd} /></button>
-          <button className="pc" onClick={() => frame(-1)} aria-label="Previous frame" title="Previous frame (,)"><Ico d={I.prev} /></button>
-          <button className="pc" onClick={() => frame(1)} aria-label="Next frame" title="Next frame (.)"><Ico d={I.next} /></button>
+          <button className="pc frame" onClick={() => frame(-1)} aria-label="Previous frame" title="Previous frame (,)"><Ico d={I.prev} /></button>
+          <button className="pc frame" onClick={() => frame(1)} aria-label="Next frame" title="Next frame (.)"><Ico d={I.next} /></button>
           <span className="pc-time num">{clock(t)} <span className="dim">/ {clock(dur)}</span></span>
           <span className="spacer" />
-          <button className="pc ask" aria-pressed={asking} onClick={() => setAsk(!asking)}
+          {!SHARE && <button className="pc ask" aria-pressed={asking} onClick={() => setAsk(!asking)}
                   title="Ask me to confirm unreviewed shots and goals while I watch">
             Review {asking ? 'on' : 'off'}{asking && m.shots.some(s => s.review === null) ? ` · ${m.shots.filter(s => s.review === null).length}` : ''}
-          </button>
-          <button className="pc" onClick={() => setMuted(x => !x)} aria-label={muted ? 'Unmute' : 'Mute'} title="Mute (M)"><Ico d={muted || volume === 0 ? I.mute : I.vol} /></button>
+          </button>}
+          <button className="pc mute" onClick={() => setMuted(x => !x)} aria-label={muted ? 'Unmute' : 'Mute'} title="Mute (M)"><Ico d={muted || volume === 0 ? I.mute : I.vol} /></button>
           <input className="vol" type="range" min={0} max={1} step={0.05} value={muted ? 0 : volume} aria-label="Volume"
                  onChange={e => { setVolume(Number(e.target.value)); setMuted(false) }} />
           <div className="speed" role="group" aria-label="Playback speed">

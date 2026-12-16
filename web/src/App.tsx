@@ -276,7 +276,7 @@ function MatchPage({ id, onTitle }: { id: number; onTitle: (t: string) => void }
         <div className="col-main">
           {m.media.length > 0 && (
             <section className="card" aria-label="Video">
-              <div className="card-head"><h2>Match video</h2><span className="sub">Space play · ←/→ 5 s · ,/. frame{SHARE ? '' : ' · S shot · G goal'} · F full screen</span></div>
+              <div className="card-head"><h2>Match video</h2><span className="sub keys">Space play · ←/→ 5 s · ,/. frame{SHARE ? '' : ' · S shot · G goal'} · F full screen</span></div>
               <div className="video-wrap">
                 <VideoPlayer match={m} media={media} setMedia={setMedia} video={video} onChanged={reload} onPick={setPicked} />
               </div>
