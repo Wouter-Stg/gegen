@@ -115,13 +115,13 @@ video { width: 100%; display: block; background: #000; border-radius: 8px; aspec
 .modal-head h2 { font-size: 18px; }
 .modal-head .close { margin-left: auto; font-size: 18px; line-height: 1; }
 .modal-body { padding: 20px; display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 24px; }
-@media (max-width: 820px) { .modal-body { grid-template-columns: 1fr; } }
+@media (max-width: 820px) { .modal-body { grid-template-columns: minmax(0, 1fr); } }
 .edit { display: grid; grid-template-columns: 1fr 70px auto; gap: 8px; align-items: end; margin-bottom: 20px; }
 .edit label { display: grid; gap: 4px; font-size: 11px; color: var(--muted); }
 .edit label, .edit input { min-width: 0; width: 100%; }   /* inputs keep a default width that overflows the narrow card column */
 .group { margin-bottom: 18px; }
 .group h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 600; margin-bottom: 8px; }
-.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.tiles { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
 .tile { background: var(--surface-2); border-radius: 8px; padding: 10px 12px; }
 .tile .value { font-size: 20px; font-weight: 600; line-height: 1.2; }
 .tile .value small { font-size: 12px; font-weight: 500; color: var(--ink-2); margin-left: 2px; }
@@ -526,6 +526,7 @@ main { max-width: 1312px; margin: 0 auto; padding: 24px 24px 64px; }
 .player { container-type: inline-size; }
 .pc-time { white-space: nowrap; }
 @container (max-width: 760px) { .vol, .speed .pc:not([aria-pressed="true"]) { display: none; } }
+@container (max-width: 440px) { .pc.frame, .pc.mute, .pc.ask { display: none; } .pc-time { margin-left: 4px; } }
 
 /* ---- uploads and processing ---- */
 .uploads { display: grid; gap: 12px; margin-bottom: 20px; }
@@ -593,3 +594,50 @@ main { max-width: 1312px; margin: 0 auto; padding: 24px 24px 64px; }
 .steps li.skipped { color: var(--muted); }
 .steps li.skipped .lbl { text-decoration: line-through; text-decoration-color: var(--border-2); }
 .steps .skipped .dot { border-style: dashed; }
+
+/* ---- phones ---- */
+@media (max-width: 640px) {
+  .topbar { gap: 14px; padding: 0 16px; }
+  main { padding: 16px 16px 48px; }
+  .hero { margin-top: -16px; padding-top: 16px; }
+  .match-table th:nth-child(1), .match-table td:nth-child(1), .match-table th:nth-child(3), .match-table td:nth-child(3) { display: none; }
+  .match-table td { padding: 12px; }
+  .fixture { gap: 8px; font-size: 14px; }
+  .fixture .score { white-space: nowrap; padding: 2px 8px; }
+  .scoreline { grid-template-columns: 1fr auto 1fr; gap: 8px; margin-top: 12px; }
+  .scoreline .team, .scoreline .team.away { flex-direction: column; text-align: center; gap: 8px; }
+  .scoreline .name { font-size: 16px; }
+  .scoreline .scorers { justify-content: center; }
+  .crest { width: 44px; height: 44px; }
+  .crest b { font-size: 14px; }
+  .scoreline .big { font-size: 40px; gap: 10px; }
+  .hero .meta { flex-wrap: wrap; justify-content: flex-start; gap: 8px 16px; margin-top: 16px; }
+  .pagetabs { gap: 20px; overflow-x: auto; scrollbar-width: none; }
+  .pagetabs button { white-space: nowrap; }
+  .card-head { padding: 12px 14px 10px; min-height: 0; flex-wrap: wrap; }
+  .card-head .keys { display: none; }
+  .card-body { padding: 0 14px 14px; }
+}
+/* the tactical board in a narrow player (phones): tools and panels in the flow instead of floating over the pitch */
+@container (max-width: 560px) {
+  .tactical { padding: 8px 6px 64px; }
+  .tactical-msg { padding: 8px 6px 64px; }
+  .tactical.tracker { padding-top: 8px; }
+  .tac-options .seg { display: flex; flex-wrap: wrap; }
+  .draw-bar { position: static; transform: none; max-height: none; flex-direction: row; margin: 0 0 6px; padding: 4px; }
+  .player .draw-bar button { width: 32px; height: 32px; }
+  .draw-bar .sep { width: 1px; height: auto; margin: 4px 2px; }
+  .moments { position: static; width: auto; max-height: 120px; margin: 6px 0 0; }
+  /* the video in the flow above the board, full width (no room to float it); inline drag position ignored */
+  .player video.pip { position: static !important; display: block; width: 100% !important; height: auto !important; min-width: 0; cursor: default; }
+  .player video.pip.hidden { display: none; }
+  .pip-resize { display: none; }
+  .player.tactical-mode .controls { position: static; padding-top: 6px; }
+  .player.tactical-mode .tactical, .player.tactical-mode .tactical-msg { padding-bottom: 8px; }
+}
+@media (max-width: 640px) {
+  .shot-list button { grid-template-columns: 40px 24px minmax(0, 1fr) auto; gap: 8px; padding: 9px 12px; }
+  .shot-list .out { white-space: nowrap; }
+  .modal-head { padding: 14px; }
+  .modal-body { padding: 14px; gap: 16px; }
+}
