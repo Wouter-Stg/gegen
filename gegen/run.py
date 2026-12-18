@@ -106,8 +106,9 @@ def main():
     ap.add_argument("--retrack", action="store_true", help="re-run player tracking instead of using the cache")
     ap.add_argument("--detect-only", action="store_true", help="stop after detection + tracking (GPU machine)")
     ap.add_argument("--summary", action="store_true", help="write an AI match summary (needs ANTHROPIC_API_KEY)")
-    ap.add_argument("--calib-mode", default="homography", choices=["homography", "camera"],
-                    help="homography: robust to cropped/re-framed uploads (slower); camera: fixed PTZ camera (faster)")
+    ap.add_argument("--calib-mode", default="homography", choices=["homography", "camera", "motion"],
+                    help="homography: line-refined homography per frame (slower); camera: fixed PTZ camera; "
+                         "motion: pure ORB frame-motion with bidirectional blending between landmarks (fast, Veo-safe)")
     ap.add_argument("--no-auto-calib", action="store_true", help="don't try to find the pitch automatically when no --landmarks")
     ap.add_argument("--landmarks", type=Path, default=None,
                     help='JSON {"t": sec, "points": [[pitch_x, pitch_y, u, v], ...]}: one calibrated frame -> pitch maps')

@@ -375,12 +375,136 @@ def _h_segment(args):
     return calibrate_h(video, H0, t0, t1)
 
 
-def calibrate_video(video, landmarks, duration, log=None, mode="homography", workers=None):
+def _m_segment(args):
+    video, H0, t0, t1, static, step_s = args
+    global STATIC
+    STATIC = static
+    return calibrate_motion_segment(video, H0, t0, t1, step_s=step_s)
+
+
+def _valid_motion(Hm, size=(1920, 1080)):
+    """Reject degenerate ORB homographies (flips, wild zooms, teleports) between adjacent frames."""
+    if Hm is None or not np.all(np.isfinite(Hm)) or abs(Hm[2, 2]) < 1e-8:
+        return False
+    H = Hm / Hm[2, 2]
+    det = np.linalg.det(H[:2, :2])
+    if not (0.45 <= det <= 2.2):
+        return False
+    w, h = size
+    cx, cy = w / 2.0, h / 2.0
+    q = H @ np.array([cx, cy, 1.0])
+    if abs(q[2]) < 1e-6:
+        return False
+    dx, dy = q[0] / q[2] - cx, q[1] / q[2] - cy
+    return np.hypot(dx, dy) <= 0.4 * max(w, h)
+
+
+def blend_homographies(H_a, H_b, weight_b, size=(1920, 1080)):
+    """Smoothly blend two pitch->image homographies by interpolating projected pitch grid points."""
+    if weight_b <= 0.0:
+        return H_a / H_a[2, 2]
+    if weight_b >= 1.0:
+        return H_b / H_b[2, 2]
+    cam = HomographyCam(size)
+    pa, pb = _h_norm(H_a), _h_norm(H_b)
+    uv_a, ok_a = cam.project(pa, _GRID)
+    uv_b, ok_b = cam.project(pb, _GRID)
+    w, h = size
+    in_a = ok_a & (uv_a[:, 0] > -0.5 * w) & (uv_a[:, 0] < 1.5 * w) & (uv_a[:, 1] > -0.5 * h) & (uv_a[:, 1] < 1.5 * h)
+    in_b = ok_b & (uv_b[:, 0] > -0.5 * w) & (uv_b[:, 0] < 1.5 * w) & (uv_b[:, 1] > -0.5 * h) & (uv_b[:, 1] < 1.5 * h)
+    vis = in_a & in_b
+    if vis.sum() < 4:
+        vis = ok_a & ok_b
+    if vis.sum() < 4:
+        return (H_a / H_a[2, 2]) if weight_b < 0.5 else (H_b / H_b[2, 2])
+    uv = (1.0 - weight_b) * uv_a[vis] + weight_b * uv_b[vis]
+    H_blend, _ = cv2.findHomography(_GRID[vis].astype(np.float32), uv.astype(np.float32))
+    if H_blend is None or not np.all(np.isfinite(H_blend)) or abs(H_blend[2, 2]) < 1e-8:
+        return (H_a / H_a[2, 2]) if weight_b < 0.5 else (H_b / H_b[2, 2])
+    return H_blend / H_blend[2, 2]
+
+
+def calibrate_motion_segment(video, H0, t0, t1, step_s=0.2, log=None):
+    """Pure ORB frame-motion propagation from an anchor homography H0 at t0 to t1 (no line_mask/fit_h).
+    Uses the full static scene (MOTION_PITCH_ONLY=False), which is exact for a fixed tripod camera (e.g. Veo)
+    and immune to faint pitch lines, fences, and goalposts."""
+    global MOTION_PITCH_ONLY
+    cap = cv2.VideoCapture(str(video))
+    fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
+    w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 1920
+    h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 1080
+    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    step = max(int(round(step_s * fps)), 1)
+    back = t1 < t0
+    n = min(max(int(round(t0 * fps)), 0), max(total - 1, 0))
+    end = min(max(int(round(t1 * fps)), 0), max(total - 1, 0))
+    cap.set(cv2.CAP_PROP_POS_FRAMES, n)
+
+    prev_mode = MOTION_PITCH_ONLY
+    MOTION_PITCH_ONLY = False
+    p, prev, rows = _h_norm(H0), None, []
+    try:
+        while (n >= end) if back else (n <= end):
+            if back:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, n)
+            ok, f = cap.read()
+            if not ok:
+                break
+            t = n / fps
+            small = cv2.resize(f, None, fx=SCALE, fy=SCALE)
+            gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+            cost = 1.0
+            if prev is not None:
+                Hm = frame_motion(prev, gray)
+                if _valid_motion(Hm, (w, h)):
+                    p = _h_norm(Hm @ HomographyCam.H(p))
+                else:
+                    cost = 2.0
+            rows.append((t, *p, cost))
+            if log and len(rows) % 100 == 0:
+                log(f"motion {t:.0f}s")
+            prev = gray
+            if back:
+                n -= step
+            else:
+                for _ in range(step - 1):
+                    cap.grab()
+                n += step
+    finally:
+        MOTION_PITCH_ONLY = prev_mode
+        cap.release()
+    return rows[::-1] if back else rows
+
+
+def _blend_segment_rows(fwd_rows, bwd_rows, t_start, t_end, size=(1920, 1080)):
+    """Blend forward (t_start->t_end) and backward (t_end->t_start) homography tracks smoothly."""
+    if not fwd_rows:
+        return bwd_rows
+    if not bwd_rows:
+        return fwd_rows
+    bwd_ts = np.array([r[0] for r in bwd_rows], dtype=float)
+    span = max(t_end - t_start, 1e-6)
+    blended = []
+    for r in fwd_rows:
+        t = r[0]
+        w_b = float(np.clip((t - t_start) / span, 0.0, 1.0))
+        j = int(np.argmin(np.abs(bwd_ts - t)))
+        H_f = HomographyCam.H(r[1:9])
+        H_b = HomographyCam.H(bwd_rows[j][1:9])
+        H_m = blend_homographies(H_f, H_b, w_b, size=size)
+        cost = (1.0 - w_b) * r[9] + w_b * bwd_rows[j][9]
+        blended.append((t, *_h_norm(H_m), cost))
+    return blended
+
+
+def calibrate_video(video, landmarks, duration, log=None, mode="homography", workers=None, step_s=0.2):
     """landmarks: {"t": s, "points": [[pitch_x, pitch_y, u, v], ...]} for one frame (4+ points), or
     {"frames": [ {"t": ..., "points": ...}, ... ]} for several (the click tool can export more than one).
     mode "homography" (default): one homography per frame, no camera model — robust to re-framed / cropped uploads,
     ~12x real time, so the video is split into segments around the landmark frames and run in parallel.
     mode "camera": fixed pan/tilt/zoom camera, ~3x real time, one landmark frame; good for raw broadcast feeds.
+    mode "motion": pure ORB frame-motion propagation with bidirectional blending between anchor frames — fast and
+    immune to faint lines / fences / goalposts on fixed-tripod Veo footage.
     Returns (camera track DataFrame, camera params)."""
     import pandas as pd
     from concurrent.futures import ProcessPoolExecutor
@@ -401,6 +525,50 @@ def calibrate_video(video, landmarks, duration, log=None, mode="homography", wor
         t = lm["t"]
         rows = (calibrate(video, cam, p, t, 0, log=log)[:-1] if t > 0 else []) + calibrate(video, cam, p, t, duration, log=log)
         return pd.DataFrame(rows, columns=["t", "rx", "ry", "rz", "f", "cost"]), cam.params
+    if mode == "motion":
+        cap = cv2.VideoCapture(str(video))
+        size = (int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 1920, int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 1080)
+        cap.release()
+        anchors = []
+        for f in frames:
+            pts = np.float32(f["points"])
+            H0, _ = cv2.findHomography(pts[:, :2], pts[:, 2:])
+            anchors.append((float(f["t"]), H0 / H0[2, 2]))
+        jobs = []
+        # Lead-in before first anchor
+        if anchors[0][0] > 0:
+            jobs.append(("lead", (str(video), anchors[0][1], anchors[0][0], 0.0, STATIC, step_s)))
+        # Bidirectional pairs between consecutive anchors
+        for i in range(len(anchors) - 1):
+            t_a, H_a = anchors[i]
+            t_b, H_b = anchors[i + 1]
+            jobs.append((("fwd", i), (str(video), H_a, t_a, t_b, STATIC, step_s)))
+            jobs.append((("bwd", i), (str(video), H_b, t_b, t_a, STATIC, step_s)))
+        # Tail after last anchor
+        if anchors[-1][0] < duration:
+            jobs.append(("tail", (str(video), anchors[-1][1], anchors[-1][0], duration, STATIC, step_s)))
+        if log:
+            log(f"calibrating {len(jobs)} motion segments in parallel (step={step_s}s)")
+        workers = workers or int(os.environ.get("GEGEN_CALIB_WORKERS", 0)) or None
+        raw_jobs = [j[1] for j in jobs]
+        if len(raw_jobs) == 1:
+            results = [_m_segment(raw_jobs[0])]
+        else:
+            with ProcessPoolExecutor(max_workers=workers) as ex:
+                results = list(ex.map(_m_segment, raw_jobs))
+        by_key = {k: res for (k, _), res in zip(jobs, results)}
+        all_rows = []
+        if "lead" in by_key:
+            all_rows.extend(by_key["lead"])
+        for i in range(len(anchors) - 1):
+            t_a, _ = anchors[i]
+            t_b, _ = anchors[i + 1]
+            all_rows.extend(_blend_segment_rows(by_key[("fwd", i)], by_key[("bwd", i)], t_a, t_b, size=size))
+        if "tail" in by_key:
+            all_rows.extend(by_key["tail"])
+        cols = ["t"] + [f"h{i}" for i in range(8)] + ["cost"]
+        cam = pd.DataFrame(all_rows, columns=cols).sort_values("t").drop_duplicates("t").reset_index(drop=True)
+        return cam, np.zeros(3)
     # homography mode: each anchor covers from halfway to the previous anchor to halfway to the next
     ts = [f["t"] for f in frames]
     bounds = [0.0] + [(a + b) / 2 for a, b in zip(ts, ts[1:])] + [duration]
