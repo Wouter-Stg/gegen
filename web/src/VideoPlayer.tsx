@@ -207,7 +207,7 @@ export default function VideoPlayer({ match: m, media, setMedia, video, onChange
               <button key={k} aria-pressed={opts.team === k} onClick={() => setOpts(o => ({ ...o, team: k }))}>{k === 'both' ? 'Both' : m.teams[k].name}</button>
             ))}
           </div>
-          {([['ballTrail', 'Ball trail'], ['trails', 'Player trails'], ['shape', 'Team shape'], ['lines', 'Lines'], ['refs', 'Referees']] as const).map(([k, label]) => (
+          {([['ballTrail', 'Ball trail'], ['trails', 'Player trails'], ['shape', 'Team shape'], ['lines', 'Lines'], ['lineDistances', 'Line distances'], ['refs', 'Referees']] as const).map(([k, label]) => (
             <button key={k} className="chip" aria-pressed={opts[k]} onClick={() => setOpts(o => ({ ...o, [k]: !o[k] }))}>{label}</button>
           ))}
           </>}

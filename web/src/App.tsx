@@ -6,6 +6,7 @@ import CalibrationDialog from './CalibrationDialog'
 import PitchCheckDialog from './PitchCheckDialog'
 import ShotsPanel from './ShotsPanel'
 import Momentum from './Momentum'
+import LinesPanel from './LinesPanel'
 import VideoPlayer from './VideoPlayer'
 import Compare from './Compare'
 import BallLabel from './BallLabel'
@@ -289,6 +290,15 @@ function MatchPage({ id, onTitle }: { id: number; onTitle: (t: string) => void }
                 <span className="legend head-right">{m.teams.map(t => <span key={t.side}><i className="swatch" style={{ background: teamVar(t.side) }} />{t.name}</span>)}</span></div>
               <div className="card-body"><Momentum match={m} onWatch={watch} /></div>
             </section>
+            {m.media.includes('tactical') && (
+              <section className="card">
+                <div className="card-head">
+                  <h2>Line distances &amp; compactness</h2>
+                  <span className="sub">Defense ↔ Midfield ↔ Attack gaps &amp; intra-line spacing · click chart to watch</span>
+                </div>
+                <div className="card-body"><LinesPanel match={m} onWatch={watch} /></div>
+              </section>
+            )}
             <section className="card">
               <div className="card-head"><h2>Average positions</h2><span className="sub">Where each player spent the match · click a player</span>
                 <div className="seg head-right" role="tablist" aria-label="Team">

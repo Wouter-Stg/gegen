@@ -393,6 +393,33 @@ def tracking(match_id: int, t0: float = Query(0, ge=0), t1: float = Query(60, ge
     return dict(t0=t0, t1=t1, frames=frames)
 
 
+@lru_cache(maxsize=16)
+def _lines_analysis(run_dir: str, pitch_l: float, pitch_w: float, f0: str, f1: str):
+    from .lines import compute_line_metrics
+    p = Path(run_dir) / "tracks.parquet"
+    if not p.exists():
+        raise HTTPException(404, "no tracking data for this match")
+    df = pd.read_parquet(p)
+    return compute_line_metrics(df, pitch_l=pitch_l, pitch_w=pitch_w, formations=(f0, f1))
+
+
+@app.get("/api/matches/{match_id}/lines")
+def match_lines(
+    match_id: int,
+    formation_0: str = Query("auto"),
+    formation_1: str = Query("auto"),
+):
+    """Vertical inter-line distances (defense<->midfield<->attack) and horizontal intra-line spacings per team."""
+    from .lines import FORMATIONS
+    allowed = {"auto", *FORMATIONS.keys()}
+    f0 = formation_0 if formation_0 in allowed else "auto"
+    f1 = formation_1 if formation_1 in allowed else "auto"
+    with Session(engine) as s:
+        m = _match(s, match_id)
+        run, pl, pw = m.run_dir, float(m.pitch_l), float(m.pitch_w)
+    return _lines_analysis(run, pl, pw, f0, f1)
+
+
 @app.get("/api/players/{player_id}/heat")
 def player_heat(player_id: int, nx: int = Query(21, ge=4, le=105), ny: int = Query(14, ge=4, le=68)):
     """Where a player was: share of their on-camera time per pitch cell (nx by ny over the match's pitch)."""

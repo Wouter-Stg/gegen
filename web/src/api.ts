@@ -171,10 +171,37 @@ export const api = {
   addDrawing: (matchId: number, d: { t: number; shapes: Shape[] }) => send<DrawingRec>(`/api/matches/${matchId}/drawings`, 'POST', d),
   editDrawing: (id: number, d: { shapes?: Shape[]; visible?: boolean; duration?: number }) => send<DrawingRec>(`/api/drawings/${id}`, 'PATCH', d),
   deleteDrawing: (id: number) => send<{ deleted: number }>(`/api/drawings/${id}`, 'DELETE'),
+  lines: (matchId: number, f0 = 'auto', f1 = 'auto') =>
+    get<LineMetricsResponse>(`/api/matches/${matchId}/lines?formation_0=${encodeURIComponent(f0)}&formation_1=${encodeURIComponent(f1)}`),
   video: (id: number, which: string) => src(`/api/matches/${id}/video/${which}`),
   map: (playerId: number, kind: 'heat' | 'passes' | 'shots') => src(`/api/players/${playerId}/map/${kind}.png`),
   report: (matchId: number, kind: 'pdf' | 'xlsx') => src(`/api/matches/${matchId}/report.${kind}`),
   ...(SHARE ? browserDrawings : {}),
+}
+
+export type LineGapStat = { mean: number | null; median: number | null; p90: number | null; gap_pct?: number | null }
+export type SingleLineStat = { height_m: number | null; width_m: number | null; avg_spacing_m: number | null; max_spacing_m: number | null }
+export type PhaseLineMetrics = {
+  frames: number
+  def_mid: LineGapStat
+  mid_att: LineGapStat
+  def_att: LineGapStat
+  lines: { defense: SingleLineStat; midfield: SingleLineStat; attack: SingleLineStat }
+}
+export type LineTimelinePoint = {
+  t: number
+  t0_def_mid?: number; t0_mid_att?: number; t0_def_att?: number
+  t0_att_w?: number; t0_mid_w?: number; t0_def_w?: number
+  t1_def_mid?: number; t1_mid_att?: number; t1_def_att?: number
+  t1_att_w?: number; t1_mid_w?: number; t1_def_w?: number
+}
+export type LineMetricsResponse = {
+  pitch: [number, number]
+  thresholds: { def_mid_m: number; mid_att_m: number }
+  formations: [string, string]
+  available_formations: string[]
+  teams: Record<'0' | '1', { all: PhaseLineMetrics; with_ball: PhaseLineMetrics; without_ball: PhaseLineMetrics }>
+  timeline: LineTimelinePoint[]
 }
 
 export const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`

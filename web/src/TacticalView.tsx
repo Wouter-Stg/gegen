@@ -16,10 +16,37 @@ const PASS_SHOW_S = 1.5
 const BOX_DEPTH = 16.5, BOX_HALF_W = 20.16
 
 export type TacticalOptions = {
-  mode: 'players' | 'tracker'; refs: boolean; labels: 'numbers' | 'names' | 'none'; trails: boolean; ballTrail: boolean; shape: boolean; lines: boolean; team: 'both' | 0 | 1
+  mode: 'players' | 'tracker'; refs: boolean; labels: 'numbers' | 'names' | 'none'; trails: boolean; ballTrail: boolean; shape: boolean; lines: boolean; lineDistances: boolean; team: 'both' | 0 | 1
 }
 // everything off by default except numbers, both teams (and, in the player, the video window and drawing)
-export const DEFAULT_OPTIONS: TacticalOptions = { mode: 'players', refs: false, labels: 'numbers', trails: false, ballTrail: false, shape: false, lines: false, team: 'both' }
+export const DEFAULT_OPTIONS: TacticalOptions = { mode: 'players', refs: false, labels: 'numbers', trails: false, ballTrail: false, shape: false, lines: false, lineDistances: false, team: 'both' }
+
+type LivePt = { x: number; y: number }
+
+/** Exact 1D optimal 3-line split along attacking axis (defense / midfield / attack). */
+function splitThreeLines(pts: LivePt[], defendsLeft: boolean): [LivePt[], LivePt[], LivePt[]] | null {
+  if (pts.length < 6) return null
+  const ordered = [...pts].sort((a, b) => defendsLeft ? a.x - b.x : b.x - a.x)
+  const xs = ordered.map(p => defendsLeft ? p.x : L - p.x)
+  const n = xs.length
+  const ps = [0], ps2 = [0]
+  for (let i = 0; i < n; i++) { ps.push(ps[i] + xs[i]); ps2.push(ps2[i] + xs[i] * xs[i]) }
+  const sse = (a: number, b: number) => {
+    const m = b - a, s = ps[b] - ps[a], s2 = ps2[b] - ps2[a]
+    return Math.max(0, s2 - (s * s) / m)
+  }
+  let best = Infinity, bi = 1, bj = 2
+  for (let i = 1; i < n - 1; i++) {
+    const c1 = sse(0, i)
+    if (c1 >= best) continue
+    for (let j = i + 1; j < n; j++) {
+      const c = c1 + sse(i, j) + sse(j, n)
+      if (c < best) { best = c; bi = i; bj = j }
+    }
+  }
+  const byY = (arr: LivePt[]) => [...arr].sort((a, b) => a.y - b.y)
+  return [byY(ordered.slice(0, bi)), byY(ordered.slice(bi, bj)), byY(ordered.slice(bj))]
+}
 
 const initials = (pos: string) => pos === 'goalkeeper' ? 'GK' : pos.split(' ').map(w => w[0].toUpperCase()).join('')
 
@@ -248,6 +275,66 @@ export default function TacticalView({ match: m, video, options, onPick, drawing
               <text x={(back + front) / 2} y={team === 0 ? 2.6 : W - 1} textAnchor="middle" fontSize={1.8} fill="var(--ink-2)" stroke="none">
                 {Math.round(Math.abs(front - back))} m
               </text>
+            </g>
+          )
+        })}
+        {options.lineDistances && [0, 1].filter(shown).map(team => {
+          const of = outfield(team), gk = keeperX(team)
+          const defendsLeft = gk !== undefined ? gk < L / 2 : (of.length ? of.reduce((s, p) => s + p.x, 0) / of.length < L / 2 : team === 0)
+          const groups = splitThreeLines(of, defendsLeft)
+          if (!groups) return null
+          const [def, mid, att] = groups
+          const meanX = (arr: LivePt[]) => arr.reduce((s, p) => s + p.x, 0) / arr.length
+          const dx = meanX(def), mx = meanX(mid), ax = meanX(att)
+          const dm = Math.abs(mx - dx), ma = Math.abs(ax - mx)
+          const bandY = team === 0 ? 4.4 : W - 3.0
+          const col = teamVar(team)
+          const gapColor = (val: number, lim: number) => val > lim + 3 ? '#ef4444' : val > lim ? '#f59e0b' : col
+          return (
+            <g key={`ld-${team}`} pointerEvents="none">
+              {/* Connect players inside each tactical line + neighbor spacing labels */}
+              {groups.map((linePts, li) => (
+                <g key={li}>
+                  {linePts.length > 1 && (
+                    <polyline
+                      points={linePts.map(p => `${p.x},${p.y}`).join(' ')}
+                      fill="none" stroke={col} strokeWidth={0.45} strokeOpacity={0.85}
+                      strokeDasharray={li === 1 ? '1.2 0.8' : undefined}
+                    />
+                  )}
+                  {linePts.slice(0, -1).map((p, pi) => {
+                    const q = linePts[pi + 1]
+                    const dist = Math.hypot(q.x - p.x, q.y - p.y)
+                    if (dist < 6) return null
+                    const cx = (p.x + q.x) / 2, cy = (p.y + q.y) / 2
+                    return (
+                      <g key={pi} transform={`translate(${cx} ${cy})`}>
+                        <rect x={-2.6} y={-1.15} width={5.2} height={2.1} rx={0.6} fill="rgba(10,14,20,0.78)" />
+                        <text y={0.45} textAnchor="middle" fontSize={1.35} fontWeight={600} fill="#e2e8f0">
+                          {dist.toFixed(1)}m
+                        </text>
+                      </g>
+                    )
+                  })}
+                </g>
+              ))}
+              {/* Vertical mean line markers + D<->M and M<->A distance badges */}
+              {[dx, mx, ax].map((lx, i) => (
+                <line key={i} x1={lx} x2={lx} y1={0} y2={W} stroke={col} strokeWidth={0.22} strokeOpacity={0.35} strokeDasharray="1.2 1.2" />
+              ))}
+              {([['D↔M', dx, mx, dm, 15], ['M↔A', mx, ax, ma, 18]] as const).map(([lbl, x1, x2, val, lim]) => {
+                const badgeCol = gapColor(val, lim)
+                const cx = (x1 + x2) / 2
+                return (
+                  <g key={lbl}>
+                    <line x1={x1} x2={x2} y1={bandY} y2={bandY} stroke={badgeCol} strokeWidth={0.55} strokeOpacity={0.9} />
+                    <rect x={cx - 4.7} y={bandY - 1.5} width={9.4} height={2.8} rx={0.8} fill="rgba(10,14,20,0.88)" stroke={badgeCol} strokeWidth={0.28} />
+                    <text x={cx} y={bandY + 0.5} textAnchor="middle" fontSize={1.45} fontWeight={700} fill={badgeCol}>
+                      {lbl} {val.toFixed(1)}m
+                    </text>
+                  </g>
+                )
+              })}
             </g>
           )
         })}
