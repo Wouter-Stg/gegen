@@ -581,10 +581,25 @@ def calibrate_video(video, landmarks, duration, log=None, mode="homography", wor
             jobs.append((str(video), H0, f["t"], lo, STATIC)); keep.append((lo, f["t"]))
         jobs.append((str(video), H0, f["t"], hi, STATIC)); keep.append((f["t"], hi + 1e-6))
     if log:
-        log(f"calibrating {len(jobs)} segments in parallel")
+        log(f"calibrating {len(jobs)} segments in parallel", )
     workers = workers or int(os.environ.get("GEGEN_CALIB_WORKERS", 0)) or None   # cap it on machines short of memory
+    import time as _time
+    from concurrent.futures import as_completed
+    t_start = _time.perf_counter()
+    results = [None] * len(jobs)
     with ProcessPoolExecutor(max_workers=workers) as ex:
-        results = list(ex.map(_h_segment, jobs))
+        futs = {ex.submit(_h_segment, j): idx for idx, j in enumerate(jobs)}
+        done = 0
+        for fut in as_completed(futs):
+            idx = futs[fut]
+            res = fut.result()
+            results[idx] = res
+            done += 1
+            if log:
+                _, _, jt0, jt1, _ = jobs[idx]
+                med_cost = float(np.nanmedian([r[-1] for r in res])) if res else float("nan")
+                dt_s = _time.perf_counter() - t_start
+                log(f"  [{done}/{len(jobs)}] segment {jt0:.0f}s->{jt1:.0f}s done ({len(res)} pts, med cost {med_cost:.1f}) [{dt_s/60:.1f}m elapsed]")
     cols = ["t"] + [f"h{i}" for i in range(8)] + ["cost"]
     parts = [pd.DataFrame(r, columns=cols).query("@lo <= t < @hi") for r, (lo, hi) in zip(results, keep)]
     cam = pd.concat(parts).sort_values("t").drop_duplicates("t").reset_index(drop=True)
@@ -766,29 +781,25 @@ def fit_h(p0, mask, iters=400):
 
 def calibrate_h(video, H0, t0, t1, step_s=0.2, refine_s=0.8, log=None, checkpoint=None):
     """Homography mode of calibrate(): chain frame-to-frame motion (exact for any projection of the flat pitch),
-    re-align to the lines every refine_s. Rows: (t, h0..h7, cost)."""
+    re-align to the lines every refine_s. Rows: (t, h0..h7, cost).
+    Backward segments are decoded in forward 10-second chunks to avoid slow per-frame backward MP4 seeks."""
     cap = cv2.VideoCapture(str(video))
     fps = cap.get(cv2.CAP_PROP_FPS)
     step = max(int(round(step_s * fps)), 1)
     back = t1 < t0
     n, end = int(t0 * fps), int(t1 * fps)
-    cap.set(cv2.CAP_PROP_POS_FRAMES, n)
     p, prev, rows, last_refine, cost = _h_norm(H0), None, [], None, np.nan
-    while (n >= end) if back else (n <= end):
-        if back:
-            cap.set(cv2.CAP_PROP_POS_FRAMES, n)
-        ok, f = cap.read()
-        if not ok:
-            break
-        t = n / fps
-        small = cv2.resize(f, None, fx=SCALE, fy=SCALE)
-        gray, grass = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY), _grass(small)
+    prev_grass = None
+
+    def _step_frame(t, small, gray, grass, raw_frame_or_mask, is_mask=False):
+        nonlocal p, prev, prev_grass, last_refine, cost
         if prev is not None:
             Hm = frame_motion(prev, gray, prev_grass, grass)
             if Hm is not None:
                 p = _h_norm(Hm @ HomographyCam.H(p))
         if last_refine is None or abs(t - last_refine) >= refine_s:
-            p, cost = fit_h(p, line_mask(f), iters=120)
+            mask = raw_frame_or_mask if is_mask else line_mask(raw_frame_or_mask)
+            p, cost = fit_h(p, mask, iters=120)
             last_refine = t
         rows.append((t, *p, cost))
         if len(rows) % 50 == 0:
@@ -797,11 +808,47 @@ def calibrate_h(video, H0, t0, t1, step_s=0.2, refine_s=0.8, log=None, checkpoin
             if checkpoint:
                 checkpoint(rows)
         prev, prev_grass = gray, grass
-        if back:
-            n -= step
-        else:
+
+    if not back:
+        cap.set(cv2.CAP_PROP_POS_FRAMES, n)
+        while n <= end:
+            ok, f = cap.read()
+            if not ok:
+                break
+            t = n / fps
+            small = cv2.resize(f, None, fx=SCALE, fy=SCALE)
+            gray, grass = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY), _grass(small)
+            _step_frame(t, small, gray, grass, f, is_mask=False)
             for _ in range(step - 1):
                 cap.grab()
             n += step
+    else:
+        # Walk backwards in 10s chunks, decoding each chunk strictly forward once
+        chunk_steps = max(1, int(round(10.0 / step_s)))
+        hi = n
+        while hi >= end:
+            lo = max(end, hi - (chunk_steps - 1) * step)
+            # Align lo to the same step grid as hi
+            rem = (hi - lo) % step
+            if rem:
+                lo += rem
+            cap.set(cv2.CAP_PROP_POS_FRAMES, lo)
+            buf = []
+            cur = lo
+            while cur <= hi:
+                ok, f = cap.read()
+                if not ok:
+                    break
+                small = cv2.resize(f, None, fx=SCALE, fy=SCALE)
+                gray, grass = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY), _grass(small)
+                # Compute line_mask only for small-scale storage; exact same input as fit_h
+                buf.append((cur / fps, small, gray, grass, line_mask(f)))
+                if cur + step <= hi:
+                    for _ in range(step - 1):
+                        cap.grab()
+                cur += step
+            for t, small, gray, grass, mask in reversed(buf):
+                _step_frame(t, small, gray, grass, mask, is_mask=True)
+            hi = lo - step
     cap.release()
     return rows[::-1] if back else rows
