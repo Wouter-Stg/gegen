@@ -172,6 +172,7 @@ export const api = {
   dismissJob: (id: string) => send<{ dismissed: string }>(`/api/jobs/${id}`, 'DELETE'),
   matches: () => get<MatchSummary[]>('/api/matches'),
   match: (id: number) => get<Match>(`/api/matches/${id}`),
+  swapTeams: (id: number) => send<{ match_id: number; team_names: [string, string] }>(`/api/matches/${id}/swap-teams`, 'POST'),
   player: (id: number) => get<PlayerDetail>(`/api/players/${id}`),
   heat: (id: number, nx = 21, ny = 14) => get<Heat>(`/api/players/${id}/heat?nx=${nx}&ny=${ny}`),
   events: (matchId: number) => get<MatchEvent[]>(`/api/matches/${matchId}/events`),

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
-import { api, clock, SHARE, type Calibration, type Match, type MatchSummary, type Player } from './api'
+import { api, attachMatchVideo, clock, SHARE, type Calibration, type Match, type MatchSummary, type Player } from './api'
 import { L, LineupPitch, playerLabel, setPitch, teamVar } from './Pitch'
 import PlayerModal from './PlayerModal'
 import CalibrationDialog from './CalibrationDialog'
@@ -187,6 +187,8 @@ function MatchPage({ id, onTitle }: { id: number; onTitle: (t: string) => void }
   const [media, setMedia] = useState('annotated')
   const [tab, setTab] = useState<Tab>('overview')
   const [view, setView] = useState(2)
+  const [attaching, setAttaching] = useState<number | null>(null)
+  const vidInput = useRef<HTMLInputElement>(null)
   const video = useRef<HTMLVideoElement>(null)
   useEffect(() => {
     api.match(id).then(x => { setM(x); onTitle(x.title); setMedia(x.media.includes('review') ? 'review' : x.media.includes('annotated') ? 'annotated' : x.media[0] ?? '') })
@@ -197,6 +199,14 @@ function MatchPage({ id, onTitle }: { id: number; onTitle: (t: string) => void }
 
   setPitch(m.pitch ?? [105, 68])   // before any pitch below is drawn
   const reload = () => api.match(id).then(setM).catch(e => setError(String(e)))
+  const doSwapTeams = () => api.swapTeams(id).then(reload).catch(e => setError(String(e)))
+  const doAttachVideo = (file: File | undefined) => {
+    if (!file) return
+    setAttaching(0)
+    attachMatchVideo(id, file, f => setAttaching(f)).done
+      .then(() => { setAttaching(null); return api.match(id).then(x => { setM(x); setMedia('original') }) })
+      .catch(e => { setAttaching(null); setError(String(e.message ?? e)) })
+  }
   const flips = flipsOf(m)
   const toReview = m.shots.filter(s => s.review === null).length
   const shots = m.shots.filter(s => s.review !== 'rejected')
@@ -218,7 +228,22 @@ function MatchPage({ id, onTitle }: { id: number; onTitle: (t: string) => void }
   return (
     <div className="match" style={teamColours(m)}>
       <section className="hero" aria-label="Result">
-        <div className="crumbs"><a href="#/">Matches</a><Chevron /><b>{m.title}</b></div>
+        <div className="crumbs" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}><a href="#/">Matches</a><Chevron /><b>{m.title}</b></div>
+          {!SHARE && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <input ref={vidInput} type="file" accept="video/*,.mp4,.mov,.mkv,.m4v" hidden onChange={e => { doAttachVideo(e.target.files?.[0]); e.target.value = '' }} />
+              {!m.media.includes('original') && (
+                <button className="ghost small" disabled={attaching !== null} onClick={() => vidInput.current?.click()}>
+                  {attaching !== null ? `Attaching video ${Math.round(attaching * 100)}%` : 'Attach video'}
+                </button>
+              )}
+              <button className="ghost small" onClick={doSwapTeams} title="Swap team names (if dark/light kits were flipped)">
+                ⇄ Swap teams
+              </button>
+            </div>
+          )}
+        </div>
         <div className="scoreline">
           {m.teams.map(t => (
             <div key={t.side} className={`team ${t.side ? 'away' : ''}`} style={{ gridColumn: t.side ? 3 : 1, gridRow: 1 }}>

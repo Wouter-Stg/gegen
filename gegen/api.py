@@ -1174,6 +1174,30 @@ async def attach_match_video(request: Request, match_id: int, filename: str = Qu
         return dict(match_id=match_id, video=resolved, media=_media(m))
 
 
+@app.post("/api/matches/{match_id}/swap-teams")
+def swap_match_teams(match_id: int):
+    """Swap the two teams' names (when dark/light kit labels were assigned the wrong way around)."""
+    with Session(engine) as s:
+        m = _match(s, match_id)
+        if len(m.teams) != 2:
+            raise HTTPException(400, "match does not have two teams")
+        t0, t1 = m.teams[0], m.teams[1]
+        t0.name, t1.name = t1.name, t0.name
+        new_names = [t0.name, t1.name]
+        run_dir = Path(m.run_dir)
+        s.commit()
+
+    stats_file = run_dir / "stats.json"
+    if stats_file.exists():
+        try:
+            stats = json.loads(stats_file.read_text(encoding="utf-8"))
+            stats["team_names"] = new_names
+            stats_file.write_text(json.dumps(stats, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+    return dict(match_id=match_id, team_names=new_names)
+
+
 dist = db.ROOT / "web" / "dist"
 if dist.exists():
     app.mount("/", StaticFiles(directory=dist, html=True), name="web")
