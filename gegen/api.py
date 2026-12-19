@@ -1198,6 +1198,16 @@ def swap_match_teams(match_id: int):
     return dict(match_id=match_id, team_names=new_names)
 
 
+@app.delete("/api/matches/{match_id}")
+def delete_match(match_id: int):
+    """Remove a match (and its teams, players, events, shots) from the database."""
+    with Session(engine) as s:
+        m = _match(s, match_id)
+        s.delete(m)
+        s.commit()
+    return dict(deleted=match_id)
+
+
 dist = db.ROOT / "web" / "dist"
 if dist.exists():
     app.mount("/", StaticFiles(directory=dist, html=True), name="web")

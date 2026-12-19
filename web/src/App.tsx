@@ -70,7 +70,7 @@ function MatchList() {
       <div className="card">
         {!list.length ? <p className="empty">No matches yet. Use <b>Import match + analysis</b> above to drop your Kaggle <code>.zip</code> and video.</p> : (
           <table className="match-table">
-            <thead><tr><th style={{ width: 130 }}>Date</th><th>Match</th><th style={{ width: 140 }}>Analysed</th>{!SHARE && <th style={{ width: 150 }}>Shot review</th>}</tr></thead>
+            <thead><tr><th style={{ width: 130 }}>Date</th><th>Match</th><th style={{ width: 140 }}>Analysed</th>{!SHARE && <th style={{ width: 150 }}>Shot review</th>}{!SHARE && <th style={{ width: 80 }} />}</tr></thead>
             <tbody>
               {list.map(m => (
                 <tr key={m.id} onClick={() => (location.hash = `#/match/${m.id}`)}>
@@ -86,6 +86,14 @@ function MatchList() {
                   </td>
                   <td className="ink-2">{Math.round(m.duration_min)} min</td>
                   {!SHARE && <td>{m.to_review ? <span className="review-badge">{m.to_review} to review</span> : <span className="muted small">done</span>}</td>}
+                  {!SHARE && (
+                    <td onClick={e => e.stopPropagation()}>
+                      <button className="ghost small" title="Remove match from library"
+                              onClick={() => { if (confirm(`Delete "${m.title}" from your match library?`)) api.deleteMatch(m.id).then(load).catch(e => setError(String(e))) }}>
+                        Delete
+                      </button>
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
