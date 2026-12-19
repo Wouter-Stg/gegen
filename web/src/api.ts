@@ -99,6 +99,51 @@ export function uploadVideo(file: File, meta: { title?: string; played_on?: stri
   return { done, abort: () => xhr.abort() }
 }
 
+export type ImportResult = { match_id: number; title: string; run_dir: string; has_video: boolean }
+
+/** Stream a pre-analysed run .zip (e.g. from Kaggle Phase 2) to import directly into the match library. */
+export function importRunZip(
+  file: File,
+  meta: { title?: string; played_on?: string; video_path?: string },
+  onProgress: (f: number) => void,
+): { done: Promise<ImportResult>; abort: () => void } {
+  const xhr = new XMLHttpRequest()
+  const q = new URLSearchParams({
+    filename: file.name,
+    ...(meta.title ? { title: meta.title } : {}),
+    ...(meta.played_on ? { played_on: meta.played_on } : {}),
+    ...(meta.video_path ? { video_path: meta.video_path } : {}),
+  })
+  const done = new Promise<ImportResult>((ok, bad) => {
+    xhr.upload.onprogress = e => e.lengthComputable && onProgress(e.loaded / e.total)
+    xhr.onload = () => xhr.status < 300 ? ok(JSON.parse(xhr.responseText)) : bad(new Error(JSON.parse(xhr.responseText || '{}').detail ?? `import failed: ${xhr.status}`))
+    xhr.onerror = () => bad(new Error('import failed: the connection dropped'))
+    xhr.onabort = () => bad(new Error('import cancelled'))
+  })
+  xhr.open('PUT', `/api/imports?${q}`)
+  xhr.send(file)
+  return { done, abort: () => xhr.abort() }
+}
+
+/** Stream the original match video to attach it to an imported match. */
+export function attachMatchVideo(
+  matchId: number,
+  file: File,
+  onProgress: (f: number) => void,
+): { done: Promise<{ match_id: number; video: string; media: string[] }>; abort: () => void } {
+  const xhr = new XMLHttpRequest()
+  const q = new URLSearchParams({ filename: file.name })
+  const done = new Promise<{ match_id: number; video: string; media: string[] }>((ok, bad) => {
+    xhr.upload.onprogress = e => e.lengthComputable && onProgress(e.loaded / e.total)
+    xhr.onload = () => xhr.status < 300 ? ok(JSON.parse(xhr.responseText)) : bad(new Error(JSON.parse(xhr.responseText || '{}').detail ?? `video attach failed: ${xhr.status}`))
+    xhr.onerror = () => bad(new Error('video upload failed: the connection dropped'))
+    xhr.onabort = () => bad(new Error('video upload cancelled'))
+  })
+  xhr.open('PUT', `/api/matches/${matchId}/video?${q}`)
+  xhr.send(file)
+  return { done, abort: () => xhr.abort() }
+}
+
 type Stored = DrawingRec & { match: number }
 const KEY = 'gegen-drawings'
 const local = (): Stored[] => JSON.parse(localStorage.getItem(KEY) ?? '[]')

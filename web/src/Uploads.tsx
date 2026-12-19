@@ -1,21 +1,30 @@
 import { useEffect, useRef, useState } from 'react'
-import { api, uploadVideo, type Job } from './api'
+import { api, attachMatchVideo, importRunZip, uploadVideo, type ImportResult, type Job } from './api'
 
 const ACTIVE = new Set(['uploading', 'queued', 'running'])
 const mb = (b?: number) => b == null ? '' : b > 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`
 const dur = (s: number) => s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min` : s >= 60 ? `${Math.round(s / 60)} min` : `${Math.max(1, Math.round(s))} s`
 const clockLen = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`
+const isVideo = (f: File) => f.type.startsWith('video/') || /\.(mp4|mov|mkv|avi|m4v|webm)$/i.test(f.name)
+const isZip = (f: File) => f.type === 'application/zip' || f.type === 'application/x-zip-compressed' || /\.zip$/i.test(f.name)
+const cleanTitle = (name: string) => name.replace(/(_gegen_webapp)?\.[^.]+$/i, '').replace(/[_-]+/g, ' ').trim()
 
-/** Upload a match video and follow its automatic processing. Calls onReady when a match lands in the library. */
+/** Upload a match video for local processing, or import a pre-analysed .zip (+ optional video). */
 export default function Uploads({ onReady }: { onReady: () => void }) {
   const [jobs, setJobs] = useState<Job[]>([])
   const [file, setFile] = useState<File | null>(null)
+  const [zipFile, setZipFile] = useState<File | null>(null)
+  const [importVideo, setImportVideo] = useState<File | null>(null)
+  const [videoPath, setVideoPath] = useState('')
   const [title, setTitle] = useState('')
   const [date, setDate] = useState('')
-  const [sending, setSending] = useState<{ name: string; f: number; abort: () => void } | null>(null)
+  const [sending, setSending] = useState<{ label: string; f: number; abort: () => void } | null>(null)
+  const [imported, setImported] = useState<ImportResult | null>(null)
   const [error, setError] = useState('')
   const [over, setOver] = useState(false)
   const input = useRef<HTMLInputElement>(null)
+  const zipInput = useRef<HTMLInputElement>(null)
+  const importVidInput = useRef<HTMLInputElement>(null)
   const seenDone = useRef(new Set<string>())
 
   const refresh = () => api.jobs().then(js => {
@@ -33,17 +42,55 @@ export default function Uploads({ onReady }: { onReady: () => void }) {
     return () => window.clearInterval(t)
   })   // eslint-disable-line react-hooks/exhaustive-deps
 
-  const pick = (f: File | undefined) => {
-    if (!f) return
-    if (!f.type.startsWith('video/') && !/\.(mp4|mov|mkv|avi|m4v|webm)$/i.test(f.name)) { setError(`${f.name} isn't a video file.`); return }
-    setError(''); setFile(f); setTitle(f.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim())
+  const pick = (files: FileList | File[] | undefined) => {
+    if (!files || !files.length) return
+    const arr = Array.from(files)
+    const z = arr.find(isZip)
+    const v = arr.find(isVideo)
+    if (z) {
+      setError(''); setImported(null); setFile(null)
+      setZipFile(z)
+      if (v) setImportVideo(v)
+      setTitle(cleanTitle(z.name))
+      return
+    }
+    if (v) {
+      if (zipFile) { setImportVideo(v); setError(''); return }
+      setError(''); setImported(null); setFile(v); setTitle(cleanTitle(v.name))
+      return
+    }
+    setError(`${arr[0].name} isn't a video or analysis .zip file.`)
   }
+  const resetForms = () => { setFile(null); setZipFile(null); setImportVideo(null); setVideoPath(''); setTitle(''); setDate('') }
   const start = async () => {
     if (!file) return
     const up = uploadVideo(file, { title: title.trim() || undefined, played_on: date || undefined }, f => setSending(s => s && { ...s, f }))
-    setSending({ name: file.name, f: 0, abort: up.abort })
+    setSending({ label: `Uploading ${file.name}`, f: 0, abort: up.abort })
     setFile(null)
     try { await up.done; await refresh() } catch (e) { setError(String((e as Error).message ?? e)) } finally { setSending(null) }
+  }
+  const startImport = async () => {
+    if (!zipFile) return
+    setError(''); setImported(null)
+    const z = zipFile, v = importVideo, vp = videoPath.trim(), t = title.trim(), d = date
+    const imp = importRunZip(z, { title: t || undefined, played_on: d || undefined, video_path: !v && vp ? vp : undefined }, f => setSending(s => s && { ...s, f }))
+    setSending({ label: `Importing ${z.name}`, f: 0, abort: imp.abort })
+    resetForms()
+    try {
+      const res = await imp.done
+      if (v) {
+        const up = attachMatchVideo(res.match_id, v, f => setSending(s => s && { ...s, f }))
+        setSending({ label: `Attaching video ${v.name}`, f: 0, abort: up.abort })
+        await up.done
+        res.has_video = true
+      }
+      setImported(res)
+      onReady()
+    } catch (e) {
+      setError(String((e as Error).message ?? e))
+    } finally {
+      setSending(null)
+    }
   }
   const act = (p: Promise<unknown>) => p.then(refresh).catch(e => setError(String(e.message ?? e)))
   const shown = queueOrder(jobs.filter(j => j.state !== 'uploading'))
@@ -51,18 +98,23 @@ export default function Uploads({ onReady }: { onReady: () => void }) {
 
   return (
     <div className="uploads">
-      <section className={`card dropzone ${over ? 'over' : ''}`} aria-label="Upload a match"
+      <section className={`card dropzone ${over ? 'over' : ''}`} aria-label="Add or import a match"
                onDragOver={e => { e.preventDefault(); setOver(true) }} onDragLeave={() => setOver(false)}
-               onDrop={e => { e.preventDefault(); setOver(false); pick(e.dataTransfer.files[0]) }}>
-        <input ref={input} type="file" accept="video/*,.mp4,.mov,.mkv,.m4v" hidden onChange={e => { pick(e.target.files?.[0]); e.target.value = '' }} />
-        {!file && !sending && (
+               onDrop={e => { e.preventDefault(); setOver(false); pick(e.dataTransfer.files) }}>
+        <input ref={input} type="file" accept="video/*,.mp4,.mov,.mkv,.m4v" hidden onChange={e => { pick(e.target.files ?? undefined); e.target.value = '' }} />
+        <input ref={zipInput} type="file" accept=".zip,application/zip" hidden onChange={e => { pick(e.target.files ?? undefined); e.target.value = '' }} />
+        <input ref={importVidInput} type="file" accept="video/*,.mp4,.mov,.mkv,.m4v" hidden onChange={e => { const f = e.target.files?.[0]; if (f) { setImportVideo(f); setVideoPath('') } e.target.value = '' }} />
+        {!file && !zipFile && !sending && (
           <div className="dz-empty">
             <span className="dz-icon" aria-hidden><svg className="i" viewBox="0 0 16 16"><path d="M8 11V2.5M4.5 6L8 2.5 11.5 6M2.5 10.5v2a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-2" /></svg></span>
             <div>
               <h2>Add a match</h2>
-              <p>Drop your Veo video here, or <button className="linkish" onClick={() => input.current?.click()}>choose a file</button>. Gegen finds the players, the ball and the pitch by itself.</p>
+              <p>Drop a Kaggle analysis <code>.zip</code> (+ optional video) to import immediately, or drop a raw Veo video to process locally.</p>
             </div>
-            <button className="primary" onClick={() => input.current?.click()}>Upload video</button>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button className="primary" onClick={() => zipInput.current?.click()}>Import match + analysis</button>
+              <button className="ghost" onClick={() => input.current?.click()}>Upload raw video</button>
+            </div>
           </div>
         )}
         {file && (
@@ -71,16 +123,53 @@ export default function Uploads({ onReady }: { onReady: () => void }) {
             <label>Match name<input value={title} onChange={e => setTitle(e.target.value)} maxLength={120} /></label>
             <label>Date <span className="muted">(optional)</span><input type="date" value={date} onChange={e => setDate(e.target.value)} /></label>
             <div className="dz-actions">
-              <button type="button" className="ghost" onClick={() => setFile(null)}>Cancel</button>
+              <button type="button" className="ghost" onClick={resetForms}>Cancel</button>
               <button className="primary">Start processing</button>
+            </div>
+          </form>
+        )}
+        {zipFile && (
+          <form className="dz-form" onSubmit={e => { e.preventDefault(); startImport() }}>
+            <div className="dz-file"><b>Analysis: {zipFile.name}</b><span className="muted">{mb(zipFile.size)}</span></div>
+            <label>Match name<input value={title} onChange={e => setTitle(e.target.value)} maxLength={120} /></label>
+            <label>Date <span className="muted">(optional)</span><input type="date" value={date} onChange={e => setDate(e.target.value)} /></label>
+            <label>
+              Match video <span className="muted">(optional, for synced video playback)</span>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4, flexWrap: 'wrap' }}>
+                <button type="button" className="ghost" onClick={() => importVidInput.current?.click()}>
+                  {importVideo ? `Change video (${importVideo.name} · ${mb(importVideo.size)})` : 'Choose .mp4 file'}
+                </button>
+                {importVideo && <button type="button" className="ghost" onClick={() => setImportVideo(null)}>Remove</button>}
+              </div>
+              {!importVideo && (
+                <input
+                  style={{ marginTop: 6 }}
+                  placeholder="Or paste local video path (avoids copying file, e.g. C:/Videos/match.mp4)"
+                  value={videoPath}
+                  onChange={e => setVideoPath(e.target.value)}
+                />
+              )}
+            </label>
+            <div className="dz-actions">
+              <button type="button" className="ghost" onClick={resetForms}>Cancel</button>
+              <button className="primary">Import match</button>
             </div>
           </form>
         )}
         {sending && (
           <div className="dz-sending" role="status">
-            <div className="job-top"><b>Uploading {sending.name}</b><span className="num">{Math.round(sending.f * 100)}%</span>
+            <div className="job-top"><b>{sending.label}</b><span className="num">{Math.round(sending.f * 100)}%</span>
               <button className="ghost" onClick={sending.abort}>Cancel</button></div>
             <div className="bar"><i style={{ width: `${sending.f * 100}%` }} /></div>
+          </div>
+        )}
+        {imported && (
+          <div className="job-top" style={{ marginTop: 10 }}>
+            <span>Imported <b>{imported.title}</b>{imported.has_video ? ' with video' : ' (tactical board only)'}.</span>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button className="ghost" onClick={() => setImported(null)}>Dismiss</button>
+              <a className="btn primary" href={`#/match/${imported.match_id}`}>Open match</a>
+            </div>
           </div>
         )}
         {error && <p className="error small" role="alert">{error}</p>}

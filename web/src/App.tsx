@@ -68,7 +68,7 @@ function MatchList() {
       </div>
       {!SHARE && <Uploads onReady={load} />}
       <div className="card">
-        {!list.length ? <p className="empty">No matches yet. Import one with <code>python -m gegen.db import runs/NAME</code>.</p> : (
+        {!list.length ? <p className="empty">No matches yet. Use <b>Import match + analysis</b> above to drop your Kaggle <code>.zip</code> and video.</p> : (
           <table className="match-table">
             <thead><tr><th style={{ width: 130 }}>Date</th><th>Match</th><th style={{ width: 140 }}>Analysed</th>{!SHARE && <th style={{ width: 150 }}>Shot review</th>}</tr></thead>
             <tbody>

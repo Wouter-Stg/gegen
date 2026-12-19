@@ -170,7 +170,7 @@ def player_stats(rows, ev, shots, side, role, dt):
                 minutes_on_camera=round(rows.t.nunique() * dt / 60, 1))
 
 
-def import_run(run_dir, title=None, light="Team B", dark="Team A", played_on=None):
+def import_run(run_dir, title=None, light="Team B", dark="Team A", played_on=None, video_path=None):
     """Add (or replace) one analysed run folder in the database. Returns the match id."""
     from .goals import own_goals
     from .maps import role_name
@@ -181,8 +181,13 @@ def import_run(run_dir, title=None, light="Team B", dark="Team A", played_on=Non
     ev = pd.read_csv(run / "events.csv")
     shots = pd.read_csv(run / "shots.csv") if (run / "shots.csv").stat().st_size > 1 else pd.DataFrame(columns=["t", "team", "role", "outcome", "x", "y", "xg"])
     meta = json.loads((run / "meta.json").read_text()) if (run / "meta.json").exists() else {}
-    video = meta.get("video", "").replace("\\", "/")
-    video = str((ROOT / video).resolve()) if video and (ROOT / video).exists() else None
+    raw_video = (video_path or meta.get("video", "")).strip().replace("\\", "/")
+    if raw_video:
+        vp = Path(raw_video)
+        vp = vp if vp.is_absolute() else (ROOT / vp)
+        video = str(vp.resolve()) if vp.exists() else None
+    else:
+        video = None
     init()
     with Session(engine) as s:
         old = s.scalar(select(Match).where(Match.run_dir == str(run)))
@@ -249,8 +254,9 @@ def main():
     i.add_argument("--date", help="match date, e.g. 2022-12-05")
     i.add_argument("--light", default="Team B")
     i.add_argument("--dark", default="Team A")
+    i.add_argument("--video", help="path to the local match video (overrides meta.json)")
     a = ap.parse_args()
-    print("match id", import_run(a.run, a.title, a.light, a.dark, a.date))
+    print("match id", import_run(a.run, a.title, a.light, a.dark, a.date, a.video))
 
 
 if __name__ == "__main__":

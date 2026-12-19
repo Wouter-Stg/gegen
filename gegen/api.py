@@ -1029,6 +1029,151 @@ def dismiss_job(job_id: str):
     return dict(dismissed=job_id)
 
 
+# ---- importing pre-analysed runs (.zip from Kaggle / remote GPU) ----
+
+@app.put("/api/imports")
+async def import_zip(
+    request: Request,
+    filename: str = Query(..., max_length=200),
+    title: str | None = Query(None, max_length=120),
+    played_on: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    video_path: str | None = Query(None, max_length=500),
+):
+    """Stream a pre-analysed run .zip (e.g. from Kaggle Phase 2), extract into runs/, and import into SQLite."""
+    import re
+    import shutil
+    import uuid
+    import zipfile
+
+    if not filename.lower().endswith(".zip"):
+        raise HTTPException(400, "please upload a .zip archive")
+
+    runs_root = db.ROOT / "runs"
+    runs_root.mkdir(parents=True, exist_ok=True)
+    tmp_zip = runs_root / f".importing_{uuid.uuid4().hex[:8]}.zip"
+    size = 0
+    try:
+        with open(tmp_zip, "wb") as f:
+            async for chunk in request.stream():
+                f.write(chunk)
+                size += len(chunk)
+    except Exception:
+        tmp_zip.unlink(missing_ok=True)
+        raise
+
+    if size == 0:
+        tmp_zip.unlink(missing_ok=True)
+        raise HTTPException(400, "the zip file was empty")
+
+    slug = re.sub(r"(_gegen_webapp)?\.zip$", "", Path(filename).name, flags=re.IGNORECASE)
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "_", slug).strip("._-") or f"import_{uuid.uuid4().hex[:6]}"
+    run_dir = runs_root / slug
+    if run_dir.exists():
+        run_dir = runs_root / f"{slug}_{uuid.uuid4().hex[:6]}"
+
+    try:
+        with zipfile.ZipFile(tmp_zip, "r") as zf:
+            members = [m for m in zf.infolist() if not m.is_dir() and not m.filename.startswith("__MACOSX/")]
+            if not members:
+                raise HTTPException(400, "the zip archive is empty")
+            # Strip a single common top-level directory if present (e.g. run_id/stats.json -> stats.json)
+            top_parts = {Path(m.filename).parts[0] for m in members if len(Path(m.filename).parts) > 1}
+            strip_prefix = next(iter(top_parts)) if len(top_parts) == 1 and all(len(Path(m.filename).parts) > 1 for m in members) else None
+            run_dir.mkdir(parents=True, exist_ok=True)
+            resolved_run = run_dir.resolve()
+            for m in members:
+                parts = Path(m.filename).parts
+                if strip_prefix and parts and parts[0] == strip_prefix:
+                    parts = parts[1:]
+                if not parts:
+                    continue
+                target = (resolved_run / Path(*parts)).resolve()
+                if resolved_run not in target.parents:
+                    raise HTTPException(400, f"unsafe path in zip: {m.filename}")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(m) as src, open(target, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+    except zipfile.BadZipFile:
+        shutil.rmtree(run_dir, ignore_errors=True)
+        raise HTTPException(400, "the file is not a valid zip archive")
+    except HTTPException:
+        shutil.rmtree(run_dir, ignore_errors=True)
+        raise
+    finally:
+        tmp_zip.unlink(missing_ok=True)
+
+    missing = [f for f in ("stats.json", "tracks.parquet") if not (run_dir / f).exists()]
+    if missing:
+        shutil.rmtree(run_dir, ignore_errors=True)
+        raise HTTPException(400, f"zip is missing required run files: {', '.join(missing)}")
+
+    # Persist local video path in meta.json if provided and valid
+    clean_video = (video_path or "").strip().strip('"').strip("'")
+    if clean_video:
+        vp = Path(clean_video.replace("\\", "/"))
+        vp = vp if vp.is_absolute() else (db.ROOT / vp)
+        if not vp.exists():
+            shutil.rmtree(run_dir, ignore_errors=True)
+            raise HTTPException(400, f"local video file not found: {clean_video}")
+        meta_file = run_dir / "meta.json"
+        meta = json.loads(meta_file.read_text(encoding="utf-8")) if meta_file.exists() else {}
+        meta["video"] = str(vp.resolve())
+        meta_file.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+
+    try:
+        match_id = db.import_run(run_dir, title=title or None, played_on=played_on, video_path=clean_video or None)
+    except Exception as e:
+        shutil.rmtree(run_dir, ignore_errors=True)
+        raise HTTPException(400, f"could not import match: {e}")
+
+    with Session(engine) as s:
+        m = _match(s, match_id)
+        return dict(match_id=match_id, title=m.title, run_dir=str(run_dir), has_video=bool(m.video and Path(m.video).exists()))
+
+
+@app.put("/api/matches/{match_id}/video")
+async def attach_match_video(request: Request, match_id: int, filename: str = Query(..., max_length=200)):
+    """Attach (or replace) the original match video for an existing match by streaming it into data/raw/."""
+    import re
+    with Session(engine) as s:
+        m = _match(s, match_id)
+        run_dir = Path(m.run_dir)
+
+    ext = Path(filename).suffix.lower()
+    if ext not in (".mp4", ".mov", ".mkv", ".avi", ".m4v", ".webm"):
+        raise HTTPException(400, f"unsupported video type: {ext or 'unknown'}")
+
+    safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(filename).stem).strip("._-") or "video"
+    raw_dir = db.ROOT / "data" / "raw"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    dest = raw_dir / f"match_{match_id}_{safe_stem}{ext}"
+    size = 0
+    try:
+        with open(dest, "wb") as f:
+            async for chunk in request.stream():
+                f.write(chunk)
+                size += len(chunk)
+    except Exception:
+        dest.unlink(missing_ok=True)
+        raise
+    if size == 0:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(400, "the video file was empty")
+
+    resolved = str(dest.resolve())
+    meta_file = run_dir / "meta.json"
+    if run_dir.exists():
+        meta = json.loads(meta_file.read_text(encoding="utf-8")) if meta_file.exists() else {}
+        meta["video"] = resolved
+        meta_file.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+
+    with Session(engine) as s:
+        m = _match(s, match_id)
+        m.video = resolved
+        s.commit()
+        return dict(match_id=match_id, video=resolved, media=_media(m))
+
+
 dist = db.ROOT / "web" / "dist"
 if dist.exists():
     app.mount("/", StaticFiles(directory=dist, html=True), name="web")
