@@ -124,6 +124,43 @@ def line_mask(frame, boxes=()):
     return m
 
 
+def clean_line_mask(frame, boxes=(), erode_px=11):
+    """Pitch line mask restricted to the largest connected grass region (removes trees, sky, roof, ad boards,
+    and the Veo corner watermark). erode_px trims the outer turf edge slightly against perimeter clutter."""
+    f = cv2.resize(frame, None, fx=SCALE, fy=SCALE)
+    hsv = cv2.cvtColor(f, cv2.COLOR_BGR2HSV)
+    grass = cv2.inRange(hsv, (25, 35, 30), (90, 255, 255))
+    grass = cv2.morphologyEx(grass, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))
+    grass = cv2.morphologyEx(grass, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))
+    n, lab, st, _ = cv2.connectedComponentsWithStats(grass, connectivity=8)
+    if n > 1:
+        biggest = 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))
+        grass = (lab == biggest).astype(np.uint8) * 255
+    if erode_px > 0:
+        grass = cv2.erode(grass, np.ones((erode_px, erode_px), np.uint8))
+    lum = cv2.cvtColor(f, cv2.COLOR_BGR2LAB)[:, :, 0]
+    top = cv2.morphologyEx(lum, cv2.MORPH_TOPHAT, np.ones((9, 9), np.uint8))
+    sat = hsv[:, :, 1].astype(np.float32)
+    local = cv2.blur(sat, (31, 31))
+    whiter = sat < np.minimum(LINE_SAT_RATIO * local, LINE_MAX_SAT * 2)
+    m = ((top > 25) & (grass > 0) & whiter).astype(np.uint8)
+    if LINE_MIN_PX:
+        n, lab, st, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
+        long_ = (st[:, cv2.CC_STAT_AREA] >= LINE_MIN_PX) | (
+            np.maximum(st[:, cv2.CC_STAT_WIDTH], st[:, cv2.CC_STAT_HEIGHT]) >= 3 * LINE_MIN_PX // 2
+        )
+        long_[0] = False
+        m = long_[lab].astype(np.uint8)
+    for x0, y0, x1, y1 in boxes:
+        m[max(0, int(y0 * SCALE) - 3):int(y1 * SCALE) + 3,
+          max(0, int(x0 * SCALE) - 3):int(x1 * SCALE) + 3] = 0
+    h, w = m.shape
+    m[int(0.84 * h):, int(0.80 * w):] = 0   # Veo watermark sits slightly above 0.9*h
+    if STATIC is not None and STATIC.shape == m.shape:
+        m[STATIC > 0] = 0
+    return m
+
+
 class Camera:
     """Pinhole camera at fixed centre C; per frame: rotation vector + focal length (full-res px), and optionally a
     vertical picture shift v0 (px): Veo frames keep verticals vertical, a level lens shifted down rather than tilted.
@@ -189,6 +226,18 @@ def chamfer(cam, p, dt, mask_pts):
     dm = cv2.distanceTransform(1 - model, cv2.DIST_L2, 3)
     b = np.minimum(dm[mask_pts[:, 1], mask_pts[:, 0]], CLIP).mean() if len(mask_pts) else CLIP
     return a + b
+
+
+def chamfer_a(cam, p, dt, mask_pts):
+    """One-sided line alignment cost (model->image only, half-res px): immune to turf glare and extra perimeter lines,
+    and ~4-5x faster than two-sided chamfer since it skips the second distanceTransform."""
+    h, w = dt.shape
+    uv, ok = cam.project(p, PTS)
+    uv = uv * SCALE
+    vis = ok & (uv[:, 0] >= 0) & (uv[:, 0] < w - 1) & (uv[:, 1] >= 0) & (uv[:, 1] < h - 1)
+    if vis.sum() < 50:
+        return 1e3
+    return float(np.minimum(dt[uv[vis, 1].astype(int), uv[vis, 0].astype(int)], CLIP).mean())
 
 
 def fit(cam, p0, mask, iters=300):
@@ -382,6 +431,85 @@ def _m_segment(args):
     return calibrate_motion_segment(video, H0, t0, t1, step_s=step_s)
 
 
+def _c_segment(args):
+    """Run 4-DOF fixed-tripod camera tracking on one segment using clean_line_mask (erode=11) + one-sided chamfer_a."""
+    video, C, p0, size, t0, t1, static, erode_px = args
+    global STATIC, chamfer, line_mask
+    STATIC = static
+    orig_ch, orig_lm = chamfer, line_mask
+    chamfer = chamfer_a
+    line_mask = lambda f, boxes=(): clean_line_mask(f, boxes, erode_px=erode_px)
+    try:
+        return calibrate(video, Camera(C, size), p0, t0, t1, step_s=0.2, refine_s=1.0)
+    finally:
+        chamfer, line_mask = orig_ch, orig_lm
+
+
+def fit_fixed_camera(frames, size=(1920, 1080), log=None):
+    """Fit one shared fixed-tripod camera centre C + per-anchor (rx, ry, rz, f) across all landmark frames,
+    using solvePnP initialization to prevent 180-degree rotation flips."""
+    from scipy.optimize import least_squares
+    w, h = size
+    good_cs, inits = [], []
+    for f in frames:
+        pts = np.float32(f["points"])
+        H0, _ = cv2.findHomography(pts[:, :2], pts[:, 2:])
+        cm, p0 = from_homography(H0, size=(w, h))
+        if cm.C[2] < 0 and abs(cm.C[2]) < 20 and -20 < cm.C[0] < L + 20:
+            good_cs.append(cm.C)
+        inits.append((cm, p0))
+    C_init = np.median(good_cs, axis=0) if good_cs else inits[0][0].C
+    cam_tmp = Camera(C_init, (w, h))
+
+    def _init_p(pts):
+        obj = np.c_[pts[:, :2], np.zeros(len(pts))].astype(np.float64)
+        img = pts[:, 2:].astype(np.float64)
+        best_p, best_e = None, 1e9
+        for f_try in (1200, 1600, 2000, 2600, 3400):
+            K = np.array([[f_try, 0, cam_tmp.pp[0]], [0, f_try, cam_tmp.pp[1]], [0, 0, 1.0]])
+            ok, rvec, _ = cv2.solvePnP(obj, img, K, None, flags=cv2.SOLVEPNP_ITERATIVE)
+            if not ok:
+                continue
+            p_try = np.r_[rvec.ravel(), float(f_try)]
+            uv, vis = cam_tmp.project(p_try, pts[:, :2])
+            if not vis.all():
+                continue
+            e = float(np.linalg.norm(uv - pts[:, 2:], axis=1).mean())
+            if e < best_e:
+                best_e, best_p = e, p_try
+        if best_p is None:
+            _, p0 = min(inits, key=lambda x: np.linalg.norm(x[0].C - C_init))
+            best_p = p0.copy()
+        return from_landmarks(cam_tmp, pts, best_p)
+
+    p_inits = [_init_p(np.float32(f["points"])) for f in frames]
+    x0 = np.r_[C_init, np.concatenate(p_inits)]
+
+    def resid(x):
+        c = Camera(x[:3], (w, h))
+        out = []
+        for i, f in enumerate(frames):
+            pi = x[3 + 4 * i : 3 + 4 * (i + 1)]
+            pts = np.float32(f["points"])
+            uv, ok = c.project(pi, pts[:, :2])
+            diff = uv - pts[:, 2:]
+            diff[~ok] = 200.0
+            out.append(diff.ravel())
+        return np.concatenate(out)
+
+    res = least_squares(resid, x0, loss="soft_l1", f_scale=5.0, max_nfev=300)
+    cam = Camera(res.x[:3], (w, h))
+    p_anchors = [res.x[3 + 4 * i : 3 + 4 * (i + 1)] for i in range(len(frames))]
+    if log:
+        log(f"fixed camera C (from {len(frames)} anchors): {np.round(cam.C, 2)} (height={abs(cam.C[2]):.2f}m)")
+        for i, (f, pi) in enumerate(zip(frames, p_anchors)):
+            pts = np.float32(f["points"])
+            uv, _ = cam.project(pi, pts[:, :2])
+            err = np.linalg.norm(uv - pts[:, 2:], axis=1)
+            log(f"  anchor {i+1} t={f['t']/60:5.1f}m ({len(pts)} pt): mean={err.mean():.1f}px max={err.max():.1f}px f={pi[3]:.0f}")
+    return cam, p_anchors
+
+
 def _valid_motion(Hm, size=(1920, 1080)):
     """Reject degenerate ORB homographies (flips, wild zooms, teleports) between adjacent frames."""
     if Hm is None or not np.all(np.isfinite(Hm)) or abs(Hm[2, 2]) < 1e-8:
@@ -511,20 +639,56 @@ def calibrate_video(video, landmarks, duration, log=None, mode="homography", wor
     find_static(video)
     frames = sorted(landmarks.get("frames", [landmarks]), key=lambda f: f["t"])
     if mode == "camera":
-        lm = frames[0]
-        pts = np.float32(lm["points"])
-        H, _ = cv2.findHomography(pts[:, :2], pts[:, 2:])
-        cam, p = from_homography(H)
-        if len(pts) >= 6:   # enough points to also fit the lens centre (cropped / re-framed uploads)
-            cam, p = from_landmarks_full(cam, pts, p)
         cap = cv2.VideoCapture(str(video))
-        cap.set(cv2.CAP_PROP_POS_FRAMES, int(lm["t"] * cap.get(cv2.CAP_PROP_FPS)))
-        ok, f = cap.read()
+        size = (int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 1920, int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 1080)
         cap.release()
-        p, _ = fit(cam, p, line_mask(f))
-        t = lm["t"]
-        rows = (calibrate(video, cam, p, t, 0, log=log)[:-1] if t > 0 else []) + calibrate(video, cam, p, t, duration, log=log)
-        return pd.DataFrame(rows, columns=["t", "rx", "ry", "rz", "f", "cost"]), cam.params
+        if len(frames) >= 2:
+            cam, p_anchors = fit_fixed_camera(frames, size=size, log=log)
+        else:
+            lm = frames[0]
+            pts = np.float32(lm["points"])
+            H, _ = cv2.findHomography(pts[:, :2], pts[:, 2:])
+            cam, p = from_homography(H, size=size)
+            if len(pts) >= 6:
+                cam, p = from_landmarks_full(cam, pts, p)
+            p_anchors = [p]
+        ts = [f["t"] for f in frames]
+        bounds = [0.0] + [(a + b) / 2 for a, b in zip(ts, ts[1:])] + [duration]
+        jobs, keep = [], []
+        for i, f in enumerate(frames):
+            lo, hi = bounds[i], bounds[i + 1]
+            if lo < f["t"]:
+                jobs.append((str(video), cam.C, p_anchors[i], size, float(f["t"]), float(lo), STATIC, 11))
+                keep.append((lo, f["t"]))
+            jobs.append((str(video), cam.C, p_anchors[i], size, float(f["t"]), float(hi), STATIC, 11))
+            keep.append((f["t"], hi + 1e-6))
+        if log:
+            log(f"calibrating {len(jobs)} camera segments in parallel (4-DOF, clean_line_mask erode=11, a-only chamfer)")
+        workers = workers or int(os.environ.get("GEGEN_CALIB_WORKERS", 0)) or None
+        import time as _time
+        from concurrent.futures import as_completed
+        t_start = _time.perf_counter()
+        results = [None] * len(jobs)
+        if len(jobs) == 1:
+            results[0] = _c_segment(jobs[0])
+        else:
+            with ProcessPoolExecutor(max_workers=workers) as ex:
+                futs = {ex.submit(_c_segment, j): idx for idx, j in enumerate(jobs)}
+                done = 0
+                for fut in as_completed(futs):
+                    idx = futs[fut]
+                    res = fut.result()
+                    results[idx] = res
+                    done += 1
+                    if log:
+                        _, _, _, _, jt0, jt1, _, _ = jobs[idx]
+                        med_cost = float(np.nanmedian([r[-1] for r in res])) if res else float("nan")
+                        dt_s = _time.perf_counter() - t_start
+                        log(f"  [{done}/{len(jobs)}] segment {jt0:.0f}s->{jt1:.0f}s done ({len(res)} pts, med a={med_cost:.2f}) [{dt_s/60:.1f}m elapsed]")
+        cols = ["t", "rx", "ry", "rz", "f", "cost"]
+        parts = [pd.DataFrame(r, columns=cols).query("@lo <= t < @hi") for r, (lo, hi) in zip(results, keep)]
+        cam_df = pd.concat(parts).sort_values("t").drop_duplicates("t").reset_index(drop=True)
+        return cam_df, cam.params
     if mode == "motion":
         cap = cv2.VideoCapture(str(video))
         size = (int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 1920, int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 1080)
