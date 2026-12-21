@@ -1,64 +1,117 @@
 """Stages 3 + 5: teams, track stitching, touches and possession events, all in image space."""
+import cv2
 import numpy as np
 import pandas as pd
 from sklearn.cluster import KMeans
 
 from . import pitch as P
 
-MIN_TRACK_ROWS = 15      # tracks shorter than this are too noisy to judge by colour
-MAX_GAP_S = 4.0          # ball unseen longer than this breaks the possession chain
-MIN_TOUCH_FRAMES = 2     # ~0.13 s at 15 analysed fps: filters single-frame roll-pasts, keeps one-touch passes
-CONFIRM_S = 0.5          # a turnover counts only if the new team keeps the ball this long (or touches it again)
-AMBIGUOUS = 0.5          # colour distance ratio near/far above this → not clearly either team (keeper, referee)
-STITCH_GAP_S = 4.0       # join a track that ends to a same-team track starting within this time...
-STITCH_DIST_H = 4.0      # ...and within this many player-heights
+MIN_TRACK_ROWS = 15  # tracks shorter than this are too noisy to judge by colour
+MAX_GAP_S = 4.0      # ball unseen longer than this breaks the possession chain
+MIN_TOUCH_FRAMES = 2  # ~0.13 s at 15 analysed fps
+CONFIRM_S = 0.5      # a turnover counts only if the new team keeps the ball this long (or touches it again)
+AMBIGUOUS = 0.5      # colour distance ratio near/far above this -> not clearly either team (keeper, referee)
+STITCH_GAP_S = 4.0   # join a track that ends to a same-team track starting within this time...
+STITCH_DIST_H = 4.0  # ...and within this many player-heights
+L_WEIGHT = 0.45      # down-weight Lab luminance (L) relative to chroma (A, B) for sun/shadow robustness
 
 
 THIRD_OUT = False
-MIXED_SHARE = 0.18   # a third colour cluster this big is not referees/staff (~7-11% in kit matches): one side wears
-                     # bibs, the other mixed clothes (casual amateur games). Then team 1 = everyone not in the bib colour.
-KITS = None          # per team, the colour centres that make up its kit (set by assign_teams, used by split_by_kit)
+MIXED_SHARE = 0.18
+KITS = None  # per team, the colour centres (unscaled Lab) that make up its kit
+
+
+def hex_to_lab(hex_color):
+    """Convert RGB hex string (e.g. '#1b4d2e') to OpenCV Lab float array [L, A, B]."""
+    h = hex_color.lstrip("#")
+    r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    return cv2.cvtColor(np.uint8([[[b, g, r]]]), cv2.COLOR_BGR2Lab)[0, 0].astype(float)
+
+
+def _scale_lab(arr, l_weight=L_WEIGHT):
+    out = np.asarray(arr, dtype=float).copy()
+    out[..., 0] *= l_weight
+    return out
+
+
+def _unscale_lab(arr, l_weight=L_WEIGHT):
+    out = np.asarray(arr, dtype=float).copy()
+    out[..., 0] /= max(l_weight, 1e-6)
+    return out
 
 
 def _kit_dist(X, kits):
-    return np.stack([np.linalg.norm(X[:, None] - np.asarray(k)[None], axis=2).min(1) for k in kits], axis=1)
+    Xs = _scale_lab(X)
+    return np.stack(
+        [np.linalg.norm(Xs[:, None] - _scale_lab(np.asarray(k))[None], axis=2).min(1) for k in kits],
+        axis=1,
+    )
 
 
-def assign_teams(df):
-    """3 colour clusters weighted by rows: the two biggest are the teams. Ambiguous colours → -1."""
+def assign_teams(df, team0_lab=None, team1_lab=None, ref_lab=None, ambiguous=None):
+    """Assign each player track to team 0, team 1, or -1 (ambiguous / referee / keeper).
+    If team0_lab and team1_lab are given, they seed KMeans (n_init=1, max_iter=15) in L-weighted Lab space
+    so cluster centres adapt to real match lighting and multi-colour kits without swapping team labels.
+    If ref_lab is given, it seeds a 3rd cluster whose nearest tracks are marked -1."""
     global KITS
+    amb = AMBIGUOUS if ambiguous is None else float(ambiguous)
     p = df[df.kind == "player"].dropna(subset=["L", "A", "B"])
     X = p.groupby("id")[["L", "A", "B"]].median()
     n = p.groupby("id").size().reindex(X.index)
-    km = KMeans(3, n_init=10, random_state=0).fit(X.values, sample_weight=n.values)
-    weight = pd.Series(n.values).groupby(km.labels_).sum().sort_values(ascending=False)
-    centers = km.cluster_centers_[list(weight.index[:2])]
-    C = km.cluster_centers_
-    mixed = weight.iloc[2] / weight.sum() >= MIXED_SHARE
-    KITS = [[C[weight.index[0]]], [C[weight.index[1]], C[weight.index[2]]]] if mixed else [[c] for c in centers]
-    d = _kit_dist(X.values, KITS)
-    team = d.argmin(1)
-    near, far = d.min(1), d.max(1)
-    team[(near / far > AMBIGUOUS) | (n.values < 3)] = -1
-    if THIRD_OUT and not mixed:   # closer to the third colour cluster (referees, staff, keepers' kits) than to either team: no team
-        third = km.cluster_centers_[weight.index[2]]
-        team[np.linalg.norm(X.values - third, axis=1) < near] = -1
+    Xs = _scale_lab(X.values)
+
+    if team0_lab is not None and team1_lab is not None:
+        init = [np.asarray(team0_lab, dtype=float), np.asarray(team1_lab, dtype=float)]
+        if ref_lab is not None:
+            init.append(np.asarray(ref_lab, dtype=float))
+        init_s = _scale_lab(np.vstack(init))
+        km = KMeans(n_clusters=len(init), init=init_s, n_init=1, max_iter=15, random_state=0).fit(
+            Xs, sample_weight=n.values
+        )
+        all_centers = _unscale_lab(km.cluster_centers_)
+        centers = all_centers[:2]
+        KITS = [[centers[0]], [centers[1]]]
+        d = _kit_dist(X.values, KITS)
+        team = d.argmin(1)
+        near, far = d.min(1), d.max(1)
+        team[(near / np.maximum(far, 1e-6) > amb) | (n.values < 3)] = -1
+        if ref_lab is not None:
+            ref_s = km.cluster_centers_[2]
+            team[np.linalg.norm(Xs - ref_s, axis=1) < near] = -1
+    else:
+        km = KMeans(3, n_init=10, random_state=0).fit(Xs, sample_weight=n.values)
+        weight = pd.Series(n.values).groupby(km.labels_).sum().sort_values(ascending=False)
+        C = _unscale_lab(km.cluster_centers_)
+        centers = C[list(weight.index[:2])]
+        mixed = weight.iloc[2] / weight.sum() >= MIXED_SHARE
+        KITS = [[C[weight.index[0]]], [C[weight.index[1]], C[weight.index[2]]]] if mixed else [[c] for c in centers]
+        d = _kit_dist(X.values, KITS)
+        team = d.argmin(1)
+        near, far = d.min(1), d.max(1)
+        team[(near / np.maximum(far, 1e-6) > amb) | (n.values < 3)] = -1
+        if ref_lab is not None:
+            ref_s = _scale_lab(np.asarray(ref_lab, dtype=float))
+            team[np.linalg.norm(Xs - ref_s, axis=1) < near] = -1
+        elif THIRD_OUT and not mixed:
+            third_s = km.cluster_centers_[weight.index[2]]
+            team[np.linalg.norm(Xs - third_s, axis=1) < near] = -1
+
     df = df.copy()
     df["team"] = df.id.map(dict(zip(X.index, team))).fillna(-1).astype(int)
     df.loc[df.kind == "ball", "team"] = -1
     return df, centers
 
 
-KIT_SPLIT = True    # split tracks whose shirt colour switches team (the tracker swapped two players of different teams)
-KIT_MIN_RUN = 25    # analysed frames (~2 s) the other kit must persist to count as a swap
-KIT_RATIO = 0.7     # a frame votes for a kit only when it is clearly closer to it
+KIT_SPLIT = True
+KIT_MIN_RUN = 25
+KIT_RATIO = 0.7
 
 
 def split_by_kit(df, centers):
     """Give a new id to each stretch of a track where the shirt colour stays with the other team's kit."""
     p = df[(df.kind == "player")].dropna(subset=["L", "A", "B"]).sort_values(["id", "frame"])
-    d = _kit_dist(p[["L", "A", "B"]].values, KITS) if KITS is not None and len(KITS) == 2 else \
-        np.linalg.norm(p[["L", "A", "B"]].values[:, None] - centers[None], axis=2)
+    kits = KITS if KITS is not None and len(KITS) == 2 else [[c] for c in centers]
+    d = _kit_dist(p[["L", "A", "B"]].values, kits)
     vote = np.where(d[:, 0] < KIT_RATIO * d[:, 1], 0.0, np.where(d[:, 1] < KIT_RATIO * d[:, 0], 1.0, np.nan))
     lab = pd.Series(vote, index=p.index).groupby(p.id.values).transform(
         lambda v: v.ffill().bfill().rolling(KIT_MIN_RUN, center=True, min_periods=1).mean().round())
@@ -70,7 +123,7 @@ def split_by_kit(df, centers):
             continue
         bounds = np.r_[0, change, len(v)]
         for a, b in zip(bounds[1:-1], bounds[2:]):
-            if b - a >= KIT_MIN_RUN:   # a lasting swap: this stretch becomes its own track
+            if b - a >= KIT_MIN_RUN:
                 for ix in g.index[a:b]:
                     new_id[ix] = nxt
                 nxt += 1
@@ -104,10 +157,7 @@ def stitch(df):
 
 
 def touches(df, teams_only=True):
-    """Segments where one player is on the ball. Two kinds of evidence:
-    - hold: ball within HOLD_R player-heights of his feet (dribbling, receiving);
-    - kink: the ball path changes direction/speed sharply within KINK_R of him (one-touch passes, shots).
-    Short gaps in the ball path (hidden behind legs) are interpolated first."""
+    """Segments where one player is on the ball."""
     balls = ball_frames(df)
     kinks = kink_frames(balls)
     occl = occlusion_frames(balls, df)
@@ -117,7 +167,7 @@ def touches(df, teams_only=True):
         if frame not in balls.index:
             continue
         b = balls.loc[frame]
-        d = np.hypot(grp.x.values - b.x, grp.y1.values - b.y1)   # ball bottom vs player feet
+        d = np.hypot(grp.x.values - b.x, grp.y1.values - b.y1)
         h = (grp.y1 - grp.y0).values
         j = int(np.argmin(d))
         is_kink = frame in kinks or frame in occl
@@ -137,25 +187,22 @@ def touches(df, teams_only=True):
     return [s for s in segs if s["kink"] or s["n"] >= max(MIN_TOUCH_FRAMES, HOLD_ONLY_MIN_N)]
 
 
-HOLD_R = 0.5          # player-heights from the feet
-MIN_PASS_H = 3.0      # passes shorter than this (player-heights) are tracker id switches
-HOLD_ONLY_MIN_N = 1   # touches without a path kink need this many frames at the feet
-KEEPER_END_SHARE = 0.6  # share of frames a keeper must be at either end of the field of players
+HOLD_R = 0.5
+MIN_PASS_H = 3.0
+HOLD_ONLY_MIN_N = 1
+KEEPER_END_SHARE = 0.6
 KINK_R = 1.3
-KINK_DEG = 35         # direction change that counts as a touch
-KINK_SPEED = 2.5      # ...or speed change by this factor
-KINK_MIN_MOVE = 0.05  # fraction of frame width per step below which direction is noise
-FILL_FRAMES = 8       # interpolate ball gaps up to this many analysed frames (~0.5 s)
+KINK_DEG = 35
+KINK_SPEED = 2.5
+KINK_MIN_MOVE = 0.05
+FILL_FRAMES = 8
 
-
-OCC_R = 1.5          # ball vanishing/reappearing within this many heights of a player = he had it (hidden by his legs)
-OCC_MAX_S = 3.0      # ...for gaps up to this long
+OCC_R = 1.5
+OCC_MAX_S = 3.0
 OCC = True
 
 
 def occlusion_frames(b, df):
-    """Last frame before / first frame after a gap in the ball path (gap ≤ OCC_MAX_S): the ball is usually
-    hidden at a player's feet. touches() then credits the nearest player within OCC_R."""
     if not OCC or len(b) < 2:
         return set()
     t = b.t.values
@@ -166,7 +213,6 @@ def occlusion_frames(b, df):
 
 
 def ball_frames(df):
-    """Ball position per analysed frame, short gaps linearly interpolated."""
     b = df[df.kind == "ball"].drop_duplicates("frame").set_index("frame")[["t", "x", "y1"]]
     if b.empty:
         return b
@@ -178,7 +224,6 @@ def ball_frames(df):
 
 
 def kink_frames(b, k=2):
-    """Frames where the ball path bends or changes speed sharply."""
     if len(b) < 2 * k + 1:
         return set()
     xy = b[["x", "y1"]].values
@@ -193,14 +238,12 @@ def kink_frames(b, k=2):
 
 
 def assign_keepers(df):
-    """Players with no clear team colour who still play the ball (keepers) join the team they pass to."""
     segs = touches(df, teams_only=False)
     votes = {}
     for a, b in zip(segs, segs[1:]):
         if a["team"] == -1 and b["team"] >= 0 and b["t0"] - a["t1"] <= MAX_GAP_S:
             votes.setdefault(a["id"], []).append(b["team"])
     team_of = {pid: max(set(v), key=v.count) for pid, v in votes.items() if len(v) >= 2}
-    # a keeper stands at the end of the field of players; a referee who gets in the way stays in the middle
     p = df[df.kind == "player"]
     rank = p.groupby("frame").x.rank(pct=True)
     end_share = ((rank <= 0.15) | (rank >= 0.85)).groupby(p.id).mean()
@@ -212,20 +255,18 @@ def assign_keepers(df):
     return df
 
 
-MAX_BALL_V = 25.0  # player-heights per second: faster "travel" between touches is a ball-path jump, not a pass
+MAX_BALL_V = 25.0
 
 
 def _speed(a, b):
     return dist_h(a, b) / max(b["t0"] - a["t1"], 1e-3)
 
 
-DEPTH_K = 2.0  # without calibration: a pixel of vertical image distance is this many pixels on the ground
-PLAYER_M = 1.8  # metres per "player height": keeps one set of thresholds for both distance sources
+DEPTH_K = 2.0
+PLAYER_M = 1.8
 
 
 def dist_h(a, b):
-    """Distance from a's last touch to b's first, in player heights: from pitch metres when the camera is
-    calibrated, else from the image with the depth direction un-squashed (one global factor)."""
     m = np.hypot(b.get("mx0", np.nan) - a.get("mx1", np.nan), b.get("my0", np.nan) - a.get("my1", np.nan))
     if np.isfinite(m):
         return m / PLAYER_M
@@ -233,7 +274,6 @@ def dist_h(a, b):
 
 
 def drop_jumps(segs):
-    """A touch the ball must teleport into and out of is a false ball (boots, heads), not a touch."""
     out = []
     for i, s in enumerate(segs):
         prev = out[-1] if out else None
@@ -245,8 +285,6 @@ def drop_jumps(segs):
 
 
 def clean(segs):
-    """Drop blips: a single brief touch by one team sandwiched between touches of the other team is a
-    misattribution or a 50/50 challenge, not a change of possession. Returns (kept, blips)."""
     keep, blips = [], []
     segs = drop_jumps(segs)
     for i, s in enumerate(segs):
@@ -258,12 +296,10 @@ def clean(segs):
     return keep, blips
 
 
-MIN_RUN = 3  # touches in a row a team needs to count as having possession (StatsBomb: established control)
+MIN_RUN = 3
 
 
 def possessions(kept):
-    """Runs of consecutive same-team touches; only runs of MIN_RUN+ touches are possessions. Shorter runs
-    (clearances, 50/50s, a touch lost straight away) don't change who has the ball."""
     runs = []
     for s in kept:
         if runs and runs[-1][0]["team"] == s["team"]:
@@ -274,8 +310,6 @@ def possessions(kept):
 
 
 def events(segs):
-    """On the cleaned touch sequence: pass = same team, different player, real distance;
-    turnover = the other team takes over; blips are reported as contested."""
     kept, blips = clean(segs) if CLEAN else (segs, [])
     ev = [dict(t=b["t0"], kind="contested", team=1 - b["team"], frm=-1, to=b["id"], to_team=b["team"],
                duration=0.0, length_h=0.0) for b in blips]
@@ -285,8 +319,8 @@ def events(segs):
             continue
         moved = dist_h(a, b)
         if _speed(a, b) > MAX_BALL_V:
-            continue  # impossible ball speed: path jumped
-        if a["team"] != b["team"] or moved < MIN_PASS_H:  # tiny same-team jump = tracker id switch
+            continue
+        if a["team"] != b["team"] or moved < MIN_PASS_H:
             continue
         ev.append(dict(t=a["t1"], kind="pass", team=a["team"], frm=a["id"], to=b["id"], to_team=b["team"],
                        duration=gap, length_h=moved, t_end=b["t0"], u0=a["x1"], v0=a["y1"], u1=b["x0"], v1=b["y0"]))
@@ -303,15 +337,11 @@ def events(segs):
 
 
 CLEAN = True
-
-
-STILL_BALL_H = 0.3  # ball speed (player-heights/s, camera pan removed) below which play is stopped
-STILL_WIN = 30      # analysed frames (~2 s) the ball must stay that still
+STILL_BALL_H = 0.3
+STILL_WIN = 30
 
 
 def still_times(df):
-    """Times when the ball sits still for a couple of seconds: waiting for a set piece, a throw-in, a restart.
-    In live play the ball is almost never still that long."""
     b = ball_frames(df)
     if len(b) < STILL_WIN:
         return np.array([])
@@ -325,21 +355,20 @@ def still_times(df):
 
 
 def live(segs, goal_list, df):
-    """Drop touches made while play is stopped: between a goal and its kickoff, and while the ball waits still
-    for a restart (players knocking it about before a free kick or throw-in)."""
     dead = [(g["t"], g["restart_t"]) for g in goal_list]
     st = still_times(df)
+
     def stopped(t):
         i = np.searchsorted(st, t)
         return any(abs(st[j] - t) < 0.15 for j in (i - 1, i) if 0 <= j < len(st))
+
     return [s for s in segs if not any(a < s["t0"] < b for a, b in dead) and not stopped(s["t0"])]
 
 
-POSS_RULE = "control"   # "touch": until the next touch (max MAX_GAP_S idle); "control": until the other team clearly has it
+POSS_RULE = "control"
 
 
 def dead_intervals(goal_list, df):
-    """Stretches with no play: goal -> kickoff, and the ball waiting still for a restart."""
     dead = [(g["t"], g["restart_t"]) for g in goal_list]
     st = still_times(df)
     if len(st):
@@ -350,7 +379,6 @@ def dead_intervals(goal_list, df):
 
 
 def _minus(a, b, dead):
-    """Pieces of [a, b] outside the dead intervals."""
     out = []
     for d0, d1 in dead:
         if d1 <= a or d0 >= b:
@@ -364,10 +392,6 @@ def _minus(a, b, dead):
 
 
 def possession_timeline(segs, end_t, dead=()):
-    """Seconds of possession per team.
-    "touch" rule: a team keeps the ball from its touch until the next touch, at most MAX_GAP_S idle.
-    "control" rule: a team has it from the moment it clearly controls the ball (MIN_RUN touches in a row) until
-    the other team clearly controls it; 50/50s and loose balls don't change it; dead time counts for nobody."""
     if CLEAN:
         segs = clean(segs)[0]
     runs = possessions(segs)
@@ -386,21 +410,15 @@ def possession_timeline(segs, end_t, dead=()):
     return pd.DataFrame(rows, columns=["team", "t0", "t1"])
 
 
-SHAPE_RELATIVE = False  # compare each team's spread to its own median instead of raw spread
-SHAPE_MIN_PLAYERS = 6   # outfield players of each team in view to judge shape
-SHAPE_SMOOTH = 45       # analysed frames (~3 s) of rolling median on the spread difference
-
-
+SHAPE_RELATIVE = False
+SHAPE_MIN_PLAYERS = 6
+SHAPE_SMOOTH = 45
 SHAPE_ON_PITCH = True
 
 
 def possession_by_shape(df, dead=()):
-    """Possession from team shape (needs pitch coords): a team with the ball spreads out, the team without it
-    squeezes together. The team whose outfield players are more spread (smoothed over ~3 s) has the ball.
-    On the benchmark this is right 88% of the time frame by frame, against 70% from detected touches —
-    it does not need to see the ball, which is exactly where touches fail (pressing, white ball on white kit)."""
     p = df[(df.kind == "player") & (df.team >= 0) & df.px.notna() & ~df.get("keeper", False)]
-    if SHAPE_ON_PITCH:   # people standing off the pitch (assistant referees, bench staff) are not in the team shape
+    if SHAPE_ON_PITCH:
         from .pitch import L, W
         p = p[(p.py > 0.5) & (p.py < W - 0.5) & (p.px > 0) & (p.px < L)]
     g = p.groupby(["frame", "team"])
@@ -426,9 +444,6 @@ def possession_by_shape(df, dead=()):
 
 
 def zone_passes(ev, df):
-    """Completed passes into the opponent's final third (from outside it), into the penalty box, and progressive
-    passes (10 m+ forward), per team.
-    Needs pitch coords on events (x0, x1, y1). Returns {team: {"final_third_entries": n, "passes_into_box": n}}."""
     from .goals import own_goals
     p = ev[(ev.kind == "pass")].dropna(subset=["x0", "x1"]) if "x1" in ev else ev.iloc[:0]
     if p.empty:
@@ -439,25 +454,29 @@ def zone_passes(ev, df):
     x0 = np.where(own == 0.0, p.x0, L - p.x0)
     x1, y1 = np.where(own == 0.0, p.x1, L - p.x1), np.where(own == 0.0, p.y1, W - p.y1)
     third = 2 * L / 3
-    f3, box = (x1 >= third) & (x0 < third), (x1 >= L - P.MARK["box_d"]) & (np.abs(y1 - W / 2) <= P.MARK["box_w"] / 2)
-    prog = (x1 - x0) >= 10   # moves the ball 10 m+ towards the opponent's goal
-    return {int(k): dict(final_third_entries=int(f3[p.team.values == k].sum()), passes_into_box=int(box[p.team.values == k].sum()),
-                         progressive_passes=int(prog[p.team.values == k].sum()))
-            for k in (0, 1)}
+    f3 = (x1 >= third) & (x0 < third)
+    box = (x1 >= L - P.MARK["box_d"]) & (np.abs(y1 - W / 2) <= P.MARK["box_w"] / 2)
+    prog = (x1 - x0) >= 10
+    return {
+        int(k): dict(
+            final_third_entries=int(f3[p.team.values == k].sum()),
+            passes_into_box=int(box[p.team.values == k].sum()),
+            progressive_passes=int(prog[p.team.values == k].sum()),
+        )
+        for k in (0, 1)
+    }
 
 
-SHAPE_MARGIN_M = 0.0   # only overrule a pass when one team is clearly more spread out (metres of spread)
+SHAPE_MARGIN_M = 0.0
 FILTER_SPARE_FINAL_THIRD = True
-FILTER_MAX_X = 35.0   # only overrule passes starting in the team's own third: blocks/clearances under attack strung
-                      # into "passes"; further up, the shape signal throws away as many real passes as fake ones
-FILTER_KINDS = ("pass", "turnover")   # events whose team must be the one in possession (by shape)
-SHAPE_LAG_S = 0.0      # shape reacts to a change of possession a few seconds late: judge it this long after the pass
+FILTER_MAX_X = 35.0
+FILTER_KINDS = ("pass", "turnover")
+SHAPE_LAG_S = 0.0
 
 
 def shape_margin(df):
-    """(times, spread of team 0 minus team 1, smoothed): > 0 means team 0 looks like it has the ball."""
     p = df[(df.kind == "player") & (df.team >= 0) & df.px.notna() & ~df.get("keeper", False)]
-    if SHAPE_ON_PITCH:   # people standing off the pitch (assistant referees, bench staff) are not in the team shape
+    if SHAPE_ON_PITCH:
         from .pitch import L, W
         p = p[(p.py > 0.5) & (p.py < W - 0.5) & (p.px > 0) & (p.px < L)]
     g = p.groupby(["frame", "team"])
@@ -466,7 +485,7 @@ def shape_margin(df):
     t = p.groupby("frame").t.first().reindex(spread.index)
     if spread.shape[1] < 2:
         return np.array([]), np.array([])
-    if SHAPE_RELATIVE:   # each team against its own usual spread: direct, narrow teams aren't always "out of possession"
+    if SHAPE_RELATIVE:
         spread = spread - spread.median()
     d = (spread[0] - spread[1]).rolling(SHAPE_SMOOTH, center=True, min_periods=SHAPE_SMOOTH // 4).median()
     ok = d.notna().values
@@ -474,8 +493,6 @@ def shape_margin(df):
 
 
 def keep_in_possession(ev, df):
-    """Drop passes made by the team that clearly doesn't have the ball (by team shape): pressers nicking the
-    ball's path get strung into fake passes. Borderline or unknown shape: keep the pass."""
     tt, d = shape_margin(df)
     if ev.empty or not len(tt):
         return ev
@@ -485,7 +502,7 @@ def keep_in_possession(ev, df):
     dm = np.where(near, d[i], 0.0)
     holder = np.where(dm > SHAPE_MARGIN_M, 0, np.where(dm < -SHAPE_MARGIN_M, 1, -1))
     bad = np.isin(ev.kind.values, FILTER_KINDS) & (holder >= 0) & (holder != ev.team.values)
-    if "x0" in ev and FILTER_SPARE_FINAL_THIRD:   # deep in attack the defending block fools the shape signal
+    if "x0" in ev and FILTER_SPARE_FINAL_THIRD:
         from .goals import own_goals
         sides = own_goals(df)
         own = np.array([sides(t).get(tm, 0.0) for t, tm in zip(ev.t.values, ev.team.values)])
@@ -496,15 +513,11 @@ def keep_in_possession(ev, df):
     return ev[~bad].reset_index(drop=True)
 
 
-PRESS_R_M = 3.0       # an opponent within this distance of the player on the ball...
-PRESS_CLOSE_M = 2.5   # ...who closed in by at least this much during the touch = one pressure (StatsBomb "Pressure")
+PRESS_R_M = 3.0
+PRESS_CLOSE_M = 2.5
 
 
 def pressures(df, segs):
-    """Pressures per team (approximate: team totals ~25% off StatsBomb on the two benchmark matches, Brazil v Korea
-    over-counts Brazil; single events match poorly).
-    One per live touch: some opponent ends within PRESS_R_M of the player on the ball, having closed in by
-    PRESS_CLOSE_M. Returns [(t, pressing team)]."""
     p = df[(df.kind == "player") & (df.team >= 0) & df.px.notna()]
     out = []
     for s in segs:
