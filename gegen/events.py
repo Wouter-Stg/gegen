@@ -13,12 +13,12 @@ CONFIRM_S = 0.5      # a turnover counts only if the new team keeps the ball thi
 AMBIGUOUS = 0.5      # colour distance ratio near/far above this -> not clearly either team (keeper, referee)
 STITCH_GAP_S = 4.0   # join a track that ends to a same-team track starting within this time...
 STITCH_DIST_H = 4.0  # ...and within this many player-heights
-L_WEIGHT = 0.45      # down-weight Lab luminance (L) relative to chroma (A, B) for sun/shadow robustness
 
 
 THIRD_OUT = False
 MIXED_SHARE = 0.18
-KITS = None  # per team, the colour centres (unscaled Lab) that make up its kit
+KITS = None  # per team, the colour centres that make up its kit (set by assign_teams, used by split_by_kit)
+LAB_WEIGHTS = np.array([0.45, 1.0, 1.0])  # downweight L (sun/shadow) vs chroma (A, B)
 
 
 def hex_to_lab(hex_color):
@@ -28,73 +28,74 @@ def hex_to_lab(hex_color):
     return cv2.cvtColor(np.uint8([[[b, g, r]]]), cv2.COLOR_BGR2Lab)[0, 0].astype(float)
 
 
-def _scale_lab(arr, l_weight=L_WEIGHT):
-    out = np.asarray(arr, dtype=float).copy()
-    out[..., 0] *= l_weight
-    return out
-
-
-def _unscale_lab(arr, l_weight=L_WEIGHT):
-    out = np.asarray(arr, dtype=float).copy()
-    out[..., 0] /= max(l_weight, 1e-6)
-    return out
-
-
 def _kit_dist(X, kits):
-    Xs = _scale_lab(X)
+    Xw = X * LAB_WEIGHTS
     return np.stack(
-        [np.linalg.norm(Xs[:, None] - _scale_lab(np.asarray(k))[None], axis=2).min(1) for k in kits],
+        [np.linalg.norm(Xw[:, None] - (np.asarray(k) * LAB_WEIGHTS)[None], axis=2).min(1) for k in kits],
         axis=1,
     )
 
 
 def assign_teams(df, team0_lab=None, team1_lab=None, ref_lab=None, ambiguous=None):
     """Assign each player track to team 0, team 1, or -1 (ambiguous / referee / keeper).
-    If team0_lab and team1_lab are given, they seed KMeans (n_init=1, max_iter=15) in L-weighted Lab space
-    so cluster centres adapt to real match lighting and multi-colour kits without swapping team labels.
-    If ref_lab is given, it seeds a 3rd cluster whose nearest tracks are marked -1."""
+    If team0_lab and team1_lab are given, they seed KMeans (adapting to actual lighting/multi-colour kits
+    while locking team 0 / team 1 ordering). If ref_lab is given, tracks closer to the ref cluster are -1."""
     global KITS
     amb = AMBIGUOUS if ambiguous is None else float(ambiguous)
     p = df[df.kind == "player"].dropna(subset=["L", "A", "B"])
     X = p.groupby("id")[["L", "A", "B"]].median()
     n = p.groupby("id").size().reindex(X.index)
-    Xs = _scale_lab(X.values)
+
+    if len(X) == 0:
+        df = df.copy()
+        df["team"] = -1
+        return df, np.zeros((2, 3), dtype=float)
+
+    Xw = X.values * LAB_WEIGHTS
 
     if team0_lab is not None and team1_lab is not None:
-        init = [np.asarray(team0_lab, dtype=float), np.asarray(team1_lab, dtype=float)]
+        init_raw = [np.asarray(team0_lab, dtype=float), np.asarray(team1_lab, dtype=float)]
         if ref_lab is not None:
-            init.append(np.asarray(ref_lab, dtype=float))
-        init_s = _scale_lab(np.vstack(init))
-        km = KMeans(n_clusters=len(init), init=init_s, n_init=1, max_iter=15, random_state=0).fit(
-            Xs, sample_weight=n.values
-        )
-        all_centers = _unscale_lab(km.cluster_centers_)
-        centers = all_centers[:2]
+            init_raw.append(np.asarray(ref_lab, dtype=float))
+        init_w = np.vstack(init_raw) * LAB_WEIGHTS
+        if len(X) >= len(init_w):
+            km = KMeans(n_clusters=len(init_w), init=init_w, n_init=1, max_iter=15, random_state=0).fit(
+                Xw, sample_weight=n.values
+            )
+            centers_all = km.cluster_centers_ / LAB_WEIGHTS
+        else:
+            centers_all = np.vstack(init_raw)
+        centers = centers_all[:2]
         KITS = [[centers[0]], [centers[1]]]
         d = _kit_dist(X.values, KITS)
         team = d.argmin(1)
         near, far = d.min(1), d.max(1)
         team[(near / np.maximum(far, 1e-6) > amb) | (n.values < 3)] = -1
         if ref_lab is not None:
-            ref_s = km.cluster_centers_[2]
-            team[np.linalg.norm(Xs - ref_s, axis=1) < near] = -1
+            ref_c = centers_all[2] * LAB_WEIGHTS
+            team[np.linalg.norm(Xw - ref_c, axis=1) < near] = -1
     else:
-        km = KMeans(3, n_init=10, random_state=0).fit(Xs, sample_weight=n.values)
+        n_cl = min(3, len(X))
+        km = KMeans(n_cl, n_init=10, random_state=0).fit(Xw, sample_weight=n.values)
+        centers_all = km.cluster_centers_ / LAB_WEIGHTS
         weight = pd.Series(n.values).groupby(km.labels_).sum().sort_values(ascending=False)
-        C = _unscale_lab(km.cluster_centers_)
-        centers = C[list(weight.index[:2])]
-        mixed = weight.iloc[2] / weight.sum() >= MIXED_SHARE
-        KITS = [[C[weight.index[0]]], [C[weight.index[1]], C[weight.index[2]]]] if mixed else [[c] for c in centers]
+        centers = centers_all[list(weight.index[:2])] if n_cl >= 2 else np.vstack([centers_all[0], centers_all[0]])
+        mixed = n_cl == 3 and (weight.iloc[2] / weight.sum() >= MIXED_SHARE)
+        KITS = (
+            [[centers_all[weight.index[0]]], [centers_all[weight.index[1]], centers_all[weight.index[2]]]]
+            if mixed
+            else [[c] for c in centers]
+        )
         d = _kit_dist(X.values, KITS)
         team = d.argmin(1)
         near, far = d.min(1), d.max(1)
         team[(near / np.maximum(far, 1e-6) > amb) | (n.values < 3)] = -1
         if ref_lab is not None:
-            ref_s = _scale_lab(np.asarray(ref_lab, dtype=float))
-            team[np.linalg.norm(Xs - ref_s, axis=1) < near] = -1
-        elif THIRD_OUT and not mixed:
-            third_s = km.cluster_centers_[weight.index[2]]
-            team[np.linalg.norm(Xs - third_s, axis=1) < near] = -1
+            ref_c = np.asarray(ref_lab, dtype=float) * LAB_WEIGHTS
+            team[np.linalg.norm(Xw - ref_c, axis=1) < near] = -1
+        elif THIRD_OUT and n_cl == 3 and not mixed:
+            third = centers_all[weight.index[2]] * LAB_WEIGHTS
+            team[np.linalg.norm(Xw - third, axis=1) < near] = -1
 
     df = df.copy()
     df["team"] = df.id.map(dict(zip(X.index, team))).fillna(-1).astype(int)
@@ -110,8 +111,7 @@ KIT_RATIO = 0.7
 def split_by_kit(df, centers):
     """Give a new id to each stretch of a track where the shirt colour stays with the other team's kit."""
     p = df[(df.kind == "player")].dropna(subset=["L", "A", "B"]).sort_values(["id", "frame"])
-    kits = KITS if KITS is not None and len(KITS) == 2 else [[c] for c in centers]
-    d = _kit_dist(p[["L", "A", "B"]].values, kits)
+    d = _kit_dist(p[["L", "A", "B"]].values, KITS) if KITS is not None and len(KITS) == 2 else         np.linalg.norm((p[["L", "A", "B"]].values * LAB_WEIGHTS)[:, None] - (centers * LAB_WEIGHTS)[None], axis=2)
     vote = np.where(d[:, 0] < KIT_RATIO * d[:, 1], 0.0, np.where(d[:, 1] < KIT_RATIO * d[:, 0], 1.0, np.nan))
     lab = pd.Series(vote, index=p.index).groupby(p.id.values).transform(
         lambda v: v.ffill().bfill().rolling(KIT_MIN_RUN, center=True, min_periods=1).mean().round())
